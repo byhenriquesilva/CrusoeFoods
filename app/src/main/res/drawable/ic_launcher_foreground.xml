@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer precision frame (Graphite400 @ 45% alpha) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41.0,33.0 H67.0 A8.0,8.0 0 0 1 75.0,41.0 V67.0 A8.0,8.0 0 0 1 67.0,75.0 H41.0 A8.0,8.0 0 0 1 33.0,67.0 V41.0 A8.0,8.0 0 0 1 41.0,33.0 Z"
+        android:strokeWidth="4.0"
+        android:strokeColor="#738B949E" />
+
+    <!-- Top-left block (Ice50) -->
+    <path
+        android:fillColor="#FFF8FAFC"
+        android:pathData="M43.5,43.0 H49.5 A2.5,2.5 0 0 1 52.0,45.5 V51.5 A2.5,2.5 0 0 1 49.5,54.0 H43.5 A2.5,2.5 0 0 1 41.0,51.5 V45.5 A2.5,2.5 0 0 1 43.5,43.0 Z" />
+
+    <!-- Top-right accent block (BlueAccentDark) -->
+    <path
+        android:fillColor="#FF3B82F6"
+        android:pathData="M58.5,43.0 H64.5 A2.5,2.5 0 0 1 67.0,45.5 V51.5 A2.5,2.5 0 0 1 64.5,54.0 H58.5 A2.5,2.5 0 0 1 56.0,51.5 V45.5 A2.5,2.5 0 0 1 58.5,43.0 Z" />
+
+    <!-- Bottom pallet bar (Ice50 @ 88% alpha) -->
+    <path
+        android:fillColor="#E0F8FAFC"
+        android:pathData="M43.5,58.0 H64.5 A2.5,2.5 0 0 1 67.0,60.5 V62.0 A2.5,2.5 0 0 1 64.5,64.5 H43.5 A2.5,2.5 0 0 1 41.0,62.0 V60.5 A2.5,2.5 0 0 1 43.5,58.0 Z" />
+</vector>

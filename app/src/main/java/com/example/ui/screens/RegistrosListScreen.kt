@@ -1,0 +1,1597 @@
+package com.example.ui.screens
+
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Domain
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.ManageAccounts
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.AnoGrupo
+import com.example.data.model.MesGrupo
+import com.example.data.model.MesNoAnoGrupo
+import com.example.data.model.PeriodoVisualizacao
+import com.example.data.model.RegistroDiarioResumo
+import com.example.data.model.SemanaGrupo
+import com.example.data.model.SetorCadastrado
+import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.agruparPorAno
+import com.example.data.model.agruparPorDia
+import com.example.data.model.agruparPorMes
+import com.example.data.model.agruparPorSemana
+import com.example.data.model.filtrarRegistrosComResumo
+import com.example.data.model.formatarTituloPeriodo
+import com.example.ui.components.ApkInstallLaunchResult
+import com.example.ui.components.AtualizacoesGitHubBottomSheet
+import com.example.ui.components.ContaFiltroSelectorCard
+import com.example.ui.components.EditarRegistroBottomSheet
+import com.example.ui.components.ExcluirRegistroConfirmDialog
+import com.example.ui.components.FiltrosRegistrosBottomSheet
+import com.example.ui.components.OfflineSyncBanner
+import com.example.ui.components.PeriodoSelectorBar
+import com.example.ui.components.PermissaoInstalarApkDialog
+import com.example.ui.components.RegistroResumoCard
+import com.example.ui.components.UpdateAvailableBanner
+import com.example.ui.components.UpdateAvailableDialog
+import com.example.ui.components.abrirPermissaoFontesDesconhecidasIntent
+import com.example.ui.components.instalarApkLocal
+import com.example.ui.components.isoDateToUtcMillis
+import com.example.ui.components.todayIsoDate
+import com.example.ui.components.utcMillisToIsoDate
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.viewmodel.TurnoLogViewModel
+import com.example.ui.viewmodel.UiState
+import kotlinx.coroutines.launch
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RegistrosListScreen(
+    viewModel: TurnoLogViewModel,
+    userEmail: String?,
+    onNovoRegistroClick: () -> Unit,
+    onAbrirRegistroClick: (ownerUserId: String, registroId: String) -> Unit,
+    onAbrirProdutosClick: () -> Unit,
+    onAbrirContasClick: () -> Unit = {},
+    onSignOutClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val registrosState by viewModel.registrosResumoState.collectAsStateWithLifecycle()
+    val periodoSelecionado by viewModel.periodoSelecionado.collectAsStateWithLifecycle()
+    val anchorDateIso by viewModel.anchorDateIso.collectAsStateWithLifecycle()
+    val apenasPeriodoFocado by viewModel.apenasPeriodoFocado.collectAsStateWithLifecycle()
+    val filtroAtual by viewModel.filtroRegistros.collectAsStateWithLifecycle()
+    val setoresDisponiveis by viewModel.todosSetoresDisponiveis.collectAsStateWithLifecycle()
+    val setoresCustomizados by viewModel.setoresCustomizados.collectAsStateWithLifecycle()
+    val ultimoRegistroExcluido by viewModel.ultimoRegistroExcluido.collectAsStateWithLifecycle()
+    val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val actionError by viewModel.actionError.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
+    val contasConectadas by viewModel.contasConectadas.collectAsStateWithLifecycle()
+    val selectedContaUserId by viewModel.selectedContaUserId.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val showUpdatePromptDialog by viewModel.showUpdatePromptDialog.collectAsStateWithLifecycle()
+    val pendingApkInstall by viewModel.pendingApkInstall.collectAsStateWithLifecycle()
+
+    LaunchedEffect(syncCompletedEvent) {
+        if (syncCompletedEvent > 0L) {
+            snackbarHostState.showSnackbar("Dados sincronizados com o banco de dados.")
+        }
+    }
+
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showFiltrosSheet by remember { mutableStateOf(false) }
+    var showAtualizacoesSheet by remember { mutableStateOf(false) }
+    var showPeriodoDatePicker by remember { mutableStateOf(false) }
+    var showSetoresSheet by remember { mutableStateOf(false) }
+    var showBackupSheet by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var pendingBackupJson by remember { mutableStateOf<String?>(null) }
+    var pendingInstallAfterPermission by remember { mutableStateOf<File?>(null) }
+    var showInstallPermissionDialog by remember { mutableStateOf(false) }
+
+    val tentarInstalarApk: (File) -> Unit = { apkFile ->
+        when (val result = instalarApkLocal(context, apkFile)) {
+            ApkInstallLaunchResult.Launched -> Unit
+            ApkInstallLaunchResult.NeedsUnknownSourcesPermission -> {
+                pendingInstallAfterPermission = apkFile
+                showInstallPermissionDialog = true
+            }
+            is ApkInstallLaunchResult.Error -> {
+                scope.launch {
+                    snackbarHostState.showSnackbar(result.message)
+                }
+            }
+        }
+    }
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val file = pendingInstallAfterPermission
+        pendingInstallAfterPermission = null
+        if (file != null &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
+        ) {
+            tentarInstalarApk(file)
+        }
+    }
+
+    LaunchedEffect(pendingApkInstall) {
+        val apkFile = pendingApkInstall
+        if (apkFile != null) {
+            viewModel.consumirInstalacaoApk()
+            if (showUpdatePromptDialog) {
+                viewModel.dispensarDialogAtualizacao()
+            }
+            tentarInstalarApk(apkFile)
+        }
+    }
+
+    var registroParaEditar by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
+    var registroParaExcluir by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val json = pendingBackupJson
+        pendingBackupJson = null
+        if (uri != null && json != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(json.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                scope.launch { snackbarHostState.showSnackbar("Backup exportado com sucesso.") }
+            }.onFailure { err ->
+                scope.launch { snackbarHostState.showSnackbar("Erro ao gravar arquivo: ${err.localizedMessage}") }
+            }
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val content = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (content.isNullOrBlank()) {
+                scope.launch { snackbarHostState.showSnackbar("Arquivo de backup vazio ou inválido.") }
+            } else {
+                viewModel.restaurarBackup(content) { result ->
+                    result.onSuccess { summary ->
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Restaurado: ${summary.registrosRestaurados} registros, ${summary.movimentacoesRestauradas} lançamentos, ${summary.produtosRestaurados} produtos."
+                            )
+                        }
+                    }.onFailure { err ->
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Erro na restauração: ${err.localizedMessage}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (registroParaExcluir != null) {
+        val target = registroParaExcluir!!
+        ExcluirRegistroConfirmDialog(
+            resumo = target,
+            isSubmitting = isSubmitting,
+            showCreator = viewModel.isAdmin,
+            onDismiss = { registroParaExcluir = null },
+            onConfirmDelete = {
+                viewModel.excluirRegistroDiarioCompleto(
+                    registroId = target.registro.id,
+                    ownerUserId = target.registro.userId.ifBlank { viewModel.currentUserId },
+                ) {
+                    registroParaExcluir = null
+                    scope.launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = "Registro excluído.",
+                            actionLabel = "DESFAZER",
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            viewModel.desfazerExclusaoRegistro {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Registro restaurado.")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    if (registroParaEditar != null) {
+        val target = registroParaEditar!!
+        EditarRegistroBottomSheet(
+            resumo = target,
+            setoresDisponiveis = setoresDisponiveis,
+            isSubmitting = isSubmitting,
+            serverError = actionError,
+            onDismiss = {
+                viewModel.clearActionError()
+                registroParaEditar = null
+            },
+            onSubmit = { dataIso, turno, setor, salvarSeNovo ->
+                viewModel.atualizarRegistroDiario(
+                    registroId = target.registro.id,
+                    dataReferencia = dataIso,
+                    turno = turno,
+                    setor = setor,
+                    salvarSetorSeNovo = salvarSeNovo,
+                    ownerUserId = target.registro.userId.ifBlank { viewModel.currentUserId },
+                    onSuccess = { registroParaEditar = null },
+                )
+            },
+        )
+    }
+
+    if (showFiltrosSheet) {
+        FiltrosRegistrosBottomSheet(
+            filtroAtual = filtroAtual,
+            setoresDisponiveis = setoresDisponiveis,
+            onDismiss = { showFiltrosSheet = false },
+            onAtualizarFiltro = { novo -> viewModel.atualizarFiltro { novo } },
+            onLimparFiltros = { viewModel.limparFiltros() },
+        )
+    }
+
+    val promptRelease = updateState.latestRelease
+    if (showUpdatePromptDialog && promptRelease != null && promptRelease.isUpdateAvailable) {
+        UpdateAvailableDialog(
+            currentVersion = updateState.currentVersion,
+            release = promptRelease,
+            downloadState = updateState.downloadState,
+            onBaixarAtualizacaoClick = { viewModel.baixarEInstalarAtualizacao() },
+            onCancelarDownloadClick = { viewModel.cancelarDownloadAtualizacao() },
+            onDismiss = { viewModel.dispensarDialogAtualizacao() },
+        )
+    }
+
+    if (showInstallPermissionDialog) {
+        PermissaoInstalarApkDialog(
+            onPermitirClick = {
+                showInstallPermissionDialog = false
+                installPermissionLauncher.launch(abrirPermissaoFontesDesconhecidasIntent(context))
+            },
+            onDismiss = {
+                showInstallPermissionDialog = false
+                pendingInstallAfterPermission = null
+            },
+        )
+    }
+
+    if (showAtualizacoesSheet) {
+        AtualizacoesGitHubBottomSheet(
+            updateState = updateState,
+            isAdmin = viewModel.isAdmin,
+            onDismiss = { showAtualizacoesSheet = false },
+            onVerificarAgora = { viewModel.verificarAtualizacoes(silent = false) },
+            onBaixarAtualizacao = { viewModel.baixarEInstalarAtualizacao() },
+            onCancelarDownload = { viewModel.cancelarDownloadAtualizacao() },
+            onSalvarRepositorioGithub = { repo -> viewModel.salvarRepositorioGithub(repo) },
+        )
+    }
+
+    if (showPeriodoDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = isoDateToUtcMillis(anchorDateIso)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showPeriodoDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            viewModel.selecionarDataAncora(utcMillisToIsoDate(millis))
+                        }
+                        showPeriodoDatePicker = false
+                    }
+                ) {
+                    Text("Confirmar")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (apenasPeriodoFocado) {
+                        TextButton(
+                            onClick = {
+                                viewModel.alternarVerTodosPeriodos(true)
+                                showPeriodoDatePicker = false
+                            }
+                        ) {
+                            Text("Limpar")
+                        }
+                    }
+                    TextButton(onClick = { showPeriodoDatePicker = false }) {
+                        Text("Cancelar")
+                    }
+                }
+            },
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = { Text("Encerrar sessão") },
+            text = { Text("Deseja sair da conta ${userEmail ?: "Google"}?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOutClick()
+                    }
+                ) {
+                    Text("Sair")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
+    if (showSetoresSheet) {
+        GerenciarSetoresBottomSheet(
+            setoresCustomizados = setoresCustomizados,
+            actionError = actionError,
+            onDismiss = {
+                viewModel.clearActionError()
+                showSetoresSheet = false
+            },
+            onAdicionarSetor = { nome, onDone ->
+                viewModel.cadastrarSetor(nome, onDone)
+            },
+            onExcluirSetor = { id ->
+                viewModel.excluirSetor(id)
+            },
+        )
+    }
+
+    if (showBackupSheet) {
+        BackupRestoreBottomSheet(
+            onDismiss = { showBackupSheet = false },
+            onExportar = {
+                showBackupSheet = false
+                viewModel.exportarBackup { result ->
+                    result.onSuccess { json ->
+                        pendingBackupJson = json
+                        exportBackupLauncher.launch("almoxarifado_backup_${todayIsoDate()}.json")
+                    }.onFailure { err ->
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Erro ao gerar backup: ${err.localizedMessage}")
+                        }
+                    }
+                }
+            },
+            onRestaurar = {
+                showBackupSheet = false
+                restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+        )
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            val contaSelecionadaTopBar = remember(contasConectadas, selectedContaUserId) {
+                selectedContaUserId?.let { uid -> contasConectadas.firstOrNull { it.userId == uid } }
+            }
+            val visualizandoOutraConta = viewModel.isAdmin && selectedContaUserId != viewModel.currentUserId
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "REGISTROS",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (viewModel.isAdmin) {
+                            val subtituloAdmin = when {
+                                selectedContaUserId == viewModel.currentUserId -> "Admin • Meus registros"
+                                selectedContaUserId == null -> "Admin • Todas as contas"
+                                else -> "Admin • ${contaSelecionadaTopBar?.tituloDisplay ?: "Outra conta"}"
+                            }
+                            Text(
+                                text = subtituloAdmin,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clickable(onClick = onAbrirContasClick)
+                                    .testTag("admin_mode_badge"),
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    if (viewModel.isAdmin) {
+                        IconButton(
+                            onClick = onAbrirContasClick,
+                            modifier = Modifier.testTag("menu_contas_icon_button"),
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (visualizandoOutraConta) {
+                                        Badge()
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ManageAccounts,
+                                    contentDescription = "Escolher conta",
+                                    tint = if (visualizandoOutraConta) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    TextButton(
+                        onClick = onAbrirProdutosClick,
+                        modifier = Modifier.testTag("menu_produtos_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Inventory2,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Produtos")
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.testTag("menu_opcoes_button"),
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (updateState.hasUpdate) {
+                                        Badge()
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Mais opções",
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                        ) {
+                            if (ultimoRegistroExcluido != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Desfazer última exclusão") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.desfazerExclusaoRegistro {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Registro restaurado.")
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            if (viewModel.isAdmin) {
+                                DropdownMenuItem(
+                                    text = { Text("Contas conectadas") },
+                                    leadingIcon = { Icon(Icons.Outlined.ManageAccounts, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onAbrirContasClick()
+                                    },
+                                    modifier = Modifier.testTag("menu_contas_conectadas"),
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (updateState.hasUpdate) {
+                                            "Atualizações do app • Nova versão!"
+                                        } else {
+                                            "Atualizações do app"
+                                        }
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = if (updateState.hasUpdate) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showAtualizacoesSheet = true
+                                },
+                                modifier = Modifier.testTag("menu_atualizacoes_app"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cadastro de Produtos") },
+                                leadingIcon = { Icon(Icons.Outlined.Inventory2, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onAbrirProdutosClick()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Gerenciar Setores") },
+                                leadingIcon = { Icon(Icons.Outlined.Domain, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showSetoresSheet = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Backup e Restauração") },
+                                leadingIcon = { Icon(Icons.Outlined.Backup, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showBackupSheet = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Sair da conta") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showSignOutConfirm = true
+                                },
+                            )
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = onNovoRegistroClick,
+                icon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null) },
+                text = { Text("Novo Registro", style = MaterialTheme.typography.labelLarge) },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("novo_registro_fab"),
+            )
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(innerPadding),
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 720.dp)
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter),
+            ) {
+                OfflineSyncBanner(
+                    isOnline = isOnline,
+                    pendingSyncCount = pendingSyncCount,
+                    isSyncing = isSyncing,
+                    onRetrySyncClick = { viewModel.forcarSincronizacao() },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                UpdateAvailableBanner(
+                    updateState = updateState,
+                    onBaixarAtualizacaoClick = { viewModel.baixarEInstalarAtualizacao() },
+                    onCancelarDownloadClick = { viewModel.cancelarDownloadAtualizacao() },
+                    onVerDetalhesClick = { viewModel.abrirDialogAtualizacao() },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                when (val state = registrosState) {
+                    UiState.Loading -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is UiState.Error -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(
+                                    text = state.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    is UiState.Success -> {
+                        val allRegistros = state.data
+                        val visualizandoOutraConta = viewModel.isAdmin && selectedContaUserId != viewModel.currentUserId
+                        val registrosDaContaAtual = remember(allRegistros, selectedContaUserId) {
+                            val targetUid = selectedContaUserId?.trim()?.takeIf { it.isNotBlank() }
+                            if (targetUid == null) {
+                                allRegistros
+                            } else {
+                                allRegistros.filter { it.registro.userId == targetUid }
+                            }
+                        }
+                        val filtrados = remember(
+                            allRegistros,
+                            filtroAtual,
+                            anchorDateIso,
+                            periodoSelecionado,
+                            apenasPeriodoFocado,
+                            viewModel.isAdmin,
+                            selectedContaUserId,
+                        ) {
+                            filtrarRegistrosComResumo(
+                                registros = allRegistros,
+                                filtro = filtroAtual,
+                                anchorIso = anchorDateIso,
+                                modo = periodoSelecionado,
+                                apenasPeriodoFocado = apenasPeriodoFocado,
+                                isAdmin = viewModel.isAdmin,
+                                contaUserId = selectedContaUserId,
+                            )
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 6.dp,
+                                bottom = 96.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (visualizandoOutraConta) {
+                                item(key = "conta_filtro_selector") {
+                                    ContaFiltroSelectorCard(
+                                        contas = contasConectadas,
+                                        selectedContaUserId = selectedContaUserId,
+                                        totalRegistros = allRegistros.size,
+                                        onAbrirMenuContas = onAbrirContasClick,
+                                        onLimparContaFiltro = { viewModel.voltarParaMeusRegistros() },
+                                    )
+                                }
+                            }
+
+                            item(key = "period_selector") {
+                                PeriodoSelectorBar(
+                                    periodoSelecionado = periodoSelecionado,
+                                    onSelecionarPeriodo = { viewModel.selecionarPeriodo(it) },
+                                )
+                            }
+
+                            item(key = "search_and_filter") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedTextField(
+                                            value = filtroAtual.query,
+                                            onValueChange = { q -> viewModel.atualizarFiltro { it.copy(query = q) } },
+                                            placeholder = { Text("Buscar") },
+                                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                            trailingIcon = {
+                                                if (filtroAtual.query.isNotEmpty()) {
+                                                    IconButton(onClick = { viewModel.atualizarFiltro { it.copy(query = "") } }) {
+                                                        Icon(Icons.Filled.Close, contentDescription = "Limpar")
+                                                    }
+                                                }
+                                            },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("buscar_registros_input"),
+                                        )
+
+                                        Surface(
+                                            color = if (apenasPeriodoFocado) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clickable { showPeriodoDatePicker = true }
+                                                .testTag("selecionar_data_calendario_button"),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DateRange,
+                                                    contentDescription = "Selecionar data",
+                                                    tint = if (apenasPeriodoFocado) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                            }
+                                        }
+
+                                        Surface(
+                                            color = if (filtroAtual.activeCount > 0) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clickable { showFiltrosSheet = true }
+                                                .testTag("abrir_filtros_button"),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                BadgedBox(
+                                                    badge = {
+                                                        if (filtroAtual.activeCount > 0) {
+                                                            Badge { Text(filtroAtual.activeCount.toString()) }
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.FilterList,
+                                                        contentDescription = "Filtros complementares",
+                                                        tint = if (filtroAtual.activeCount > 0) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (apenasPeriodoFocado) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            InputChip(
+                                                selected = true,
+                                                onClick = { showPeriodoDatePicker = true },
+                                                label = {
+                                                    Text(
+                                                        text = formatarTituloPeriodo(anchorDateIso, periodoSelecionado),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.DateRange,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                },
+                                                trailingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Close,
+                                                        contentDescription = "Limpar data selecionada",
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clickable { viewModel.alternarVerTodosPeriodos(true) }
+                                                            .testTag("limpar_data_calendario_chip"),
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("data_selecionada_chip"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (registrosDaContaAtual.isEmpty()) {
+                                item(key = "empty_all") {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(24.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Text(
+                                                text = if (visualizandoOutraConta) {
+                                                    "Nenhum registro nesta conta"
+                                                } else {
+                                                    "Nenhum registro diário"
+                                                },
+                                                style = MaterialTheme.typography.titleMedium,
+                                            )
+                                            Text(
+                                                text = if (visualizandoOutraConta) {
+                                                    "Esta conta ainda não possui registros lançados."
+                                                } else {
+                                                    "Crie um registro informando Data, Turno e Setor para lançar saídas e retornos."
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            if (visualizandoOutraConta) {
+                                                OutlinedButton(onClick = { viewModel.voltarParaMeusRegistros() }) {
+                                                    Text("Voltar para meus registros")
+                                                }
+                                            } else {
+                                                Button(
+                                                    onClick = onNovoRegistroClick,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                ) {
+                                                    Text("Criar Novo Registro")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if (filtrados.isEmpty()) {
+                                item(key = "empty_filtered") {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(20.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = if (visualizandoOutraConta) {
+                                                    "Nenhum registro encontrado para esta conta neste período ou filtro."
+                                                } else {
+                                                    "Nenhum registro encontrado neste período ou filtro."
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (visualizandoOutraConta) {
+                                                    OutlinedButton(onClick = { viewModel.voltarParaMeusRegistros() }) {
+                                                        Text("Voltar para meus registros")
+                                                    }
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    if (apenasPeriodoFocado) {
+                                                        OutlinedButton(onClick = { viewModel.alternarVerTodosPeriodos(true) }) {
+                                                            Text("Ver todos os períodos")
+                                                        }
+                                                    }
+                                                    if (filtroAtual.activeCount > 0 || filtroAtual.query.isNotBlank()) {
+                                                        TextButton(onClick = { viewModel.limparFiltros() }) {
+                                                            Text("Limpar filtros")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                when (periodoSelecionado) {
+                                    PeriodoVisualizacao.DIA -> {
+                                        val dias = agruparPorDia(filtrados)
+                                        dias.forEach { diaGrupo ->
+                                            item(key = "dia_header_${diaGrupo.dataIso}") {
+                                                Text(
+                                                    text = diaGrupo.tituloFormatado,
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontWeight = FontWeight.Bold,
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                                )
+                                            }
+                                            items(
+                                                items = diaGrupo.registros,
+                                                key = { "dia_${diaGrupo.dataIso}_${it.registro.userId}_${it.registro.id}" },
+                                            ) { resumo ->
+                                                RegistroResumoCard(
+                                                    resumo = resumo,
+                                                    showCreator = visualizandoOutraConta,
+                                                    onAbrirClick = {
+                                                        onAbrirRegistroClick(
+                                                            resumo.registro.userId.ifBlank { viewModel.currentUserId },
+                                                            resumo.registro.id,
+                                                        )
+                                                    },
+                                                    onEditarClick = {
+                                                        viewModel.clearActionError()
+                                                        registroParaEditar = resumo
+                                                    },
+                                                    onExcluirClick = { registroParaExcluir = resumo },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    PeriodoVisualizacao.SEMANA -> {
+                                        val semanas = agruparPorSemana(filtrados)
+                                        items(
+                                            items = semanas,
+                                            key = { "sem_${it.weekInfo.key}" },
+                                        ) { semana ->
+                                            SemanaExpandableCard(
+                                                semana = semana,
+                                                initiallyExpanded = semanas.firstOrNull()?.weekInfo?.key == semana.weekInfo.key,
+                                                showCreator = visualizandoOutraConta,
+                                                onAbrirRegistro = onAbrirRegistroClick,
+                                                onEditarRegistro = {
+                                                    viewModel.clearActionError()
+                                                    registroParaEditar = it
+                                                },
+                                                onExcluirRegistro = { registroParaExcluir = it },
+                                            )
+                                        }
+                                    }
+
+                                    PeriodoVisualizacao.MES -> {
+                                        val meses = agruparPorMes(filtrados)
+                                        items(
+                                            items = meses,
+                                            key = { "mes_${it.key}" },
+                                        ) { mes ->
+                                            MesExpandableCard(
+                                                mes = mes,
+                                                initiallyExpanded = meses.firstOrNull()?.key == mes.key,
+                                                showCreator = visualizandoOutraConta,
+                                                onAbrirRegistro = onAbrirRegistroClick,
+                                                onEditarRegistro = {
+                                                    viewModel.clearActionError()
+                                                    registroParaEditar = it
+                                                },
+                                                onExcluirRegistro = { registroParaExcluir = it },
+                                            )
+                                        }
+                                    }
+
+                                    PeriodoVisualizacao.ANO -> {
+                                        val anos = agruparPorAno(filtrados, incluirMesesVazios = true)
+                                        items(
+                                            items = anos,
+                                            key = { "ano_${it.year}" },
+                                        ) { ano ->
+                                            AnoExpandableCard(
+                                                ano = ano,
+                                                initiallyExpanded = anos.firstOrNull()?.year == ano.year,
+                                                showCreator = visualizandoOutraConta,
+                                                onFocarMesClick = { y, m -> viewModel.focarMesEspecifico(y, m) },
+                                                onAbrirRegistro = onAbrirRegistroClick,
+                                                onEditarRegistro = {
+                                                    viewModel.clearActionError()
+                                                    registroParaEditar = it
+                                                },
+                                                onExcluirRegistro = { registroParaExcluir = it },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SemanaExpandableCard(
+    semana: SemanaGrupo,
+    initiallyExpanded: Boolean,
+    showCreator: Boolean,
+    onAbrirRegistro: (String, String) -> Unit,
+    onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
+) {
+    var expanded by rememberSaveable("sem_${semana.weekInfo.key}") { mutableStateOf(initiallyExpanded) }
+    val qtdLabel = if (semana.registros.size == 1) "1 registro" else "${semana.registros.size} registros"
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("semana_card_${semana.weekInfo.key}"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "${semana.titulo} • ${semana.intervalo}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = qtdLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Recolher semana" else "Expandir semana",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        semana.registros.forEach { resumo ->
+                            RegistroResumoCard(
+                                resumo = resumo,
+                                showCreator = showCreator,
+                                onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
+                                onEditarClick = { onEditarRegistro(resumo) },
+                                onExcluirClick = { onExcluirRegistro(resumo) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MesExpandableCard(
+    mes: MesGrupo,
+    initiallyExpanded: Boolean,
+    showCreator: Boolean,
+    onAbrirRegistro: (String, String) -> Unit,
+    onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
+) {
+    var expanded by rememberSaveable("mes_${mes.key}") { mutableStateOf(initiallyExpanded) }
+    val qtdLabel = if (mes.registros.size == 1) "1 registro" else "${mes.registros.size} registros"
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("mes_card_${mes.key}"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = mes.titulo,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = qtdLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Recolher mês" else "Expandir mês",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        mes.registros.forEach { resumo ->
+                            RegistroResumoCard(
+                                resumo = resumo,
+                                showFullDate = false,
+                                showCreator = showCreator,
+                                onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
+                                onEditarClick = { onEditarRegistro(resumo) },
+                                onExcluirClick = { onExcluirRegistro(resumo) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnoExpandableCard(
+    ano: AnoGrupo,
+    initiallyExpanded: Boolean,
+    showCreator: Boolean,
+    onFocarMesClick: (Int, Int) -> Unit,
+    onAbrirRegistro: (String, String) -> Unit,
+    onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
+) {
+    var expanded by rememberSaveable("ano_${ano.year}") { mutableStateOf(initiallyExpanded) }
+    val qtdLabel = if (ano.totalRegistros == 1) "1 registro" else "${ano.totalRegistros} registros"
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ano_card_${ano.year}"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = ano.year.toString(),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = qtdLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Recolher ano" else "Expandir ano",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ano.meses.forEach { mesNoAno ->
+                            MesNoAnoItem(
+                                mes = mesNoAno,
+                                showCreator = showCreator,
+                                onFocarMesClick = { onFocarMesClick(mesNoAno.year, mesNoAno.month) },
+                                onAbrirRegistro = onAbrirRegistro,
+                                onEditarRegistro = onEditarRegistro,
+                                onExcluirRegistro = onExcluirRegistro,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MesNoAnoItem(
+    mes: MesNoAnoGrupo,
+    showCreator: Boolean,
+    onFocarMesClick: () -> Unit,
+    onAbrirRegistro: (String, String) -> Unit,
+    onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
+) {
+    var mesExpanded by rememberSaveable("ano_mes_${mes.key}") { mutableStateOf(false) }
+    val hasItems = mes.totalRegistros > 0
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (hasItems) 0.45f else 0.2f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ano_mes_item_${mes.key}"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = hasItems) { mesExpanded = !mesExpanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = mes.nomeMes,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (hasItems) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    Text(
+                        text = if (hasItems) {
+                            if (mes.totalRegistros == 1) "1 registro" else "${mes.totalRegistros} registros"
+                        } else {
+                            "Sem movimentações"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasItems) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+
+                if (hasItems) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onFocarMesClick) {
+                            Text("Abrir mês")
+                        }
+                        Icon(
+                            imageVector = if (mesExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = if (mesExpanded) "Recolher mês" else "Ver semanas",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = hasItems && mesExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    mes.semanas.forEach { semana ->
+                        Text(
+                            text = "${semana.titulo} (${semana.intervalo})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        semana.registros.forEach { resumo ->
+                            RegistroResumoCard(
+                                resumo = resumo,
+                                showFullDate = false,
+                                showCreator = showCreator,
+                                onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
+                                onEditarClick = { onEditarRegistro(resumo) },
+                                onExcluirClick = { onExcluirRegistro(resumo) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BackupRestoreBottomSheet(
+    onDismiss: () -> Unit,
+    onExportar: () -> Unit,
+    onRestaurar: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Backup e Restauração",
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Text(
+                text = "Exporte seus registros, lançamentos, setores e catálogo de produtos para um arquivo JSON local ou restaure um backup anterior.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Button(
+                onClick = onExportar,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Icon(Icons.Outlined.Backup, contentDescription = null)
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Exportar Backup (.json)")
+            }
+
+            OutlinedButton(
+                onClick = onRestaurar,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Icon(Icons.Outlined.Restore, contentDescription = null)
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Restaurar de Arquivo (.json)")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GerenciarSetoresBottomSheet(
+    setoresCustomizados: List<SetorCadastrado>,
+    actionError: String?,
+    onDismiss: () -> Unit,
+    onAdicionarSetor: (String, () -> Unit) -> Unit,
+    onExcluirSetor: (String) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var novoSetorNome by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Setores Cadastrados",
+                style = MaterialTheme.typography.titleLarge,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = novoSetorNome,
+                    onValueChange = { novoSetorNome = it },
+                    label = { Text("Novo setor") },
+                    placeholder = { Text("Ex.: Paletização") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = {
+                        onAdicionarSetor(novoSetorNome) {
+                            novoSetorNome = ""
+                        }
+                    },
+                    modifier = Modifier.height(52.dp),
+                ) {
+                    Text("Adicionar")
+                }
+            }
+
+            if (actionError != null) {
+                Text(
+                    text = actionError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TurnoLogDefaults.setoresPadrao.forEach { padrao ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(text = padrao, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Padrão",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                setoresCustomizados.forEach { setor ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(text = setor.nome, style = MaterialTheme.typography.bodyLarge)
+                            IconButton(onClick = { onExcluirSetor(setor.id) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = "Remover setor ${setor.nome}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

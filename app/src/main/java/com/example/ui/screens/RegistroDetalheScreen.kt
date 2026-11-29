@@ -1,0 +1,782 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.model.Movimentacao
+import com.example.data.model.RegistroDiario
+import com.example.data.model.RegistroDiarioResumo
+import com.example.data.model.SkuAgrupado
+import com.example.data.model.TipoMovimentacao
+import com.example.data.model.correspondeBuscaTexto
+import com.example.data.model.normalizarTextoBusca
+import com.example.ui.components.EditarRegistroBottomSheet
+import com.example.ui.components.ExcluirRegistroConfirmDialog
+import com.example.ui.components.MovimentacaoFormSheet
+import com.example.ui.components.OfflineSyncBanner
+import com.example.ui.components.SkuAgrupadoCard
+import com.example.ui.components.formatCount
+import com.example.ui.components.formatIsoDateToBr
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.viewmodel.TurnoLogViewModel
+import com.example.ui.viewmodel.UiState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RegistroDetalheScreen(
+    registroId: String,
+    ownerUserId: String = "",
+    viewModel: TurnoLogViewModel,
+    onNavigateBack: () -> Unit,
+) {
+    val resolvedOwnerArg = ownerUserId.ifBlank { viewModel.currentUserId }
+    val detalheFlow = remember(registroId, resolvedOwnerArg) {
+        viewModel.observeRegistroDetalhe(registroId, resolvedOwnerArg)
+    }
+    val detalheState by detalheFlow.collectAsStateWithLifecycle()
+    val catalogoProdutos by viewModel.produtosCatalogo.collectAsStateWithLifecycle()
+    val setoresDisponiveis by viewModel.todosSetoresDisponiveis.collectAsStateWithLifecycle()
+    val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val actionError by viewModel.actionError.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(syncCompletedEvent) {
+        if (syncCompletedEvent > 0L) {
+            snackbarHostState.showSnackbar("Dados sincronizados com o banco de dados.")
+        }
+    }
+
+    var selectedTab by rememberSaveable(registroId) { mutableStateOf(TipoMovimentacao.SAIDA) }
+    var searchQuery by rememberSaveable(registroId) { mutableStateOf("") }
+    var showFormSheet by remember { mutableStateOf(false) }
+    var movimentacaoParaEditar by remember { mutableStateOf<Movimentacao?>(null) }
+    var movimentacaoParaExcluir by remember { mutableStateOf<Movimentacao?>(null) }
+    var showRegistroMenu by remember { mutableStateOf(false) }
+    var showEditarRegistroSheet by remember { mutableStateOf(false) }
+    var showExcluirRegistroDialog by remember { mutableStateOf(false) }
+
+    val semantic = LocalSemanticColors.current
+    val activeAccent = if (selectedTab == TipoMovimentacao.SAIDA) {
+        semantic.saidaAccent
+    } else {
+        semantic.retornoAccent
+    }
+
+    val activeOwnerUid = (detalheState as? UiState.Success)?.data?.registro?.userId?.ifBlank { resolvedOwnerArg }
+        ?: resolvedOwnerArg
+
+    if (movimentacaoParaExcluir != null) {
+        val target = movimentacaoParaExcluir!!
+        AlertDialog(
+            onDismissRequest = { movimentacaoParaExcluir = null },
+            title = { Text("Excluir lançamento?") },
+            text = {
+                val loteInfo = target.lote.trim().takeIf { it.isNotBlank() }?.let { "Lote $it" } ?: "Sem lote"
+                Text(
+                    "Remover lançamento do SKU ${target.sku} • $loteInfo (${formatCount(target.quantidade)} un)?"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.excluirMovimentacao(
+                            registroDiarioId = registroId,
+                            movimentacaoId = target.id,
+                            ownerUserId = activeOwnerUid,
+                        )
+                        movimentacaoParaExcluir = null
+                    }
+                ) {
+                    Text("Excluir", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { movimentacaoParaExcluir = null }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "Movimentações",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.testTag("voltar_detalhe_registro"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Voltar aos registros",
+                        )
+                    }
+                },
+                actions = {
+                    if (detalheState is UiState.Success && (detalheState as UiState.Success).data != null) {
+                        Box {
+                            IconButton(
+                                onClick = { showRegistroMenu = true },
+                                modifier = Modifier.testTag("detalhe_registro_menu"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Opções do registro",
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showRegistroMenu,
+                                onDismissRequest = { showRegistroMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Editar registro") },
+                                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                    onClick = {
+                                        showRegistroMenu = false
+                                        viewModel.clearActionError()
+                                        showEditarRegistroSheet = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Excluir registro",
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    onClick = {
+                                        showRegistroMenu = false
+                                        showExcluirRegistroDialog = true
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+            )
+        },
+        floatingActionButton = {
+            if (detalheState is UiState.Success && (detalheState as UiState.Success).data != null) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        viewModel.clearActionError()
+                        movimentacaoParaEditar = null
+                        showFormSheet = true
+                    },
+                    icon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null) },
+                    text = {
+                        Text(
+                            text = if (selectedTab == TipoMovimentacao.SAIDA) {
+                                "Lançar Saída"
+                            } else {
+                                "Lançar Retorno"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    },
+                    containerColor = activeAccent,
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("adicionar_movimentacao_button"),
+                )
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(innerPadding),
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 720.dp)
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter),
+            ) {
+                OfflineSyncBanner(
+                    isOnline = isOnline,
+                    pendingSyncCount = pendingSyncCount,
+                    isSyncing = isSyncing,
+                    onRetrySyncClick = { viewModel.forcarSincronizacao() },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                when (val state = detalheState) {
+                    UiState.Loading -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is UiState.Error -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(
+                                    text = state.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    is UiState.Success -> {
+                        val data = state.data
+                        if (data == null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = "Registro não encontrado",
+                                        style = MaterialTheme.typography.titleLarge,
+                                    )
+                                    Button(onClick = onNavigateBack) {
+                                        Text("Voltar para lista")
+                                    }
+                                }
+                            }
+                        } else {
+                            val resumoAtual = remember(data) {
+                                RegistroDiarioResumo(
+                                    registro = data.registro,
+                                    saidasCount = data.saidas.size,
+                                    retornosCount = data.retornos.size,
+                                )
+                            }
+
+                            if (showExcluirRegistroDialog) {
+                                ExcluirRegistroConfirmDialog(
+                                    resumo = resumoAtual,
+                                    isSubmitting = isSubmitting,
+                                    showCreator = viewModel.isAdmin,
+                                    onDismiss = { showExcluirRegistroDialog = false },
+                                    onConfirmDelete = {
+                                        viewModel.excluirRegistroDiarioCompleto(
+                                            registroId = registroId,
+                                            ownerUserId = activeOwnerUid,
+                                        ) {
+                                            showExcluirRegistroDialog = false
+                                            onNavigateBack()
+                                        }
+                                    },
+                                )
+                            }
+
+                            if (showEditarRegistroSheet) {
+                                EditarRegistroBottomSheet(
+                                    resumo = resumoAtual,
+                                    setoresDisponiveis = setoresDisponiveis,
+                                    isSubmitting = isSubmitting,
+                                    serverError = actionError,
+                                    onDismiss = {
+                                        viewModel.clearActionError()
+                                        showEditarRegistroSheet = false
+                                    },
+                                    onSubmit = { dataIso, turno, setor, salvarSeNovo ->
+                                        viewModel.atualizarRegistroDiario(
+                                            registroId = registroId,
+                                            dataReferencia = dataIso,
+                                            turno = turno,
+                                            setor = setor,
+                                            salvarSetorSeNovo = salvarSeNovo,
+                                            ownerUserId = activeOwnerUid,
+                                            onSuccess = { showEditarRegistroSheet = false },
+                                        )
+                                    },
+                                )
+                            }
+
+                            val skusAtivos = if (selectedTab == TipoMovimentacao.SAIDA) {
+                                data.skusSaida
+                            } else {
+                                data.skusRetorno
+                            }
+
+                            val lotesExistentes = remember(skusAtivos) {
+                                skusAtivos
+                                    .flatMap { it.lotes }
+                                    .filter { !it.semLote }
+                                    .map { it.loteDisplay }
+                                    .distinct()
+                            }
+
+                            if (showFormSheet || movimentacaoParaEditar != null) {
+                                MovimentacaoFormSheet(
+                                    tipo = selectedTab,
+                                    catalogoProdutos = catalogoProdutos,
+                                    lotesExistentes = lotesExistentes,
+                                    movimentacaoParaEditar = movimentacaoParaEditar,
+                                    isSubmitting = isSubmitting,
+                                    serverError = actionError,
+                                    onDismiss = {
+                                        viewModel.clearActionError()
+                                        showFormSheet = false
+                                        movimentacaoParaEditar = null
+                                    },
+                                    onSubmit = { sku, desc, lote, qtd, paletes, produtoId ->
+                                        val editing = movimentacaoParaEditar
+                                        if (editing == null) {
+                                            viewModel.adicionarMovimentacao(
+                                                registroDiarioId = registroId,
+                                                tipo = selectedTab,
+                                                sku = sku,
+                                                descricao = desc,
+                                                lote = lote,
+                                                quantidade = qtd,
+                                                numeroPaletes = paletes,
+                                                produtoId = produtoId,
+                                                ownerUserId = activeOwnerUid,
+                                                onSuccess = { showFormSheet = false },
+                                            )
+                                        } else {
+                                            viewModel.atualizarMovimentacao(
+                                                registroDiarioId = registroId,
+                                                movimentacaoId = editing.id,
+                                                sku = sku,
+                                                descricao = desc,
+                                                lote = lote,
+                                                quantidade = qtd,
+                                                numeroPaletes = paletes,
+                                                produtoId = produtoId,
+                                                ownerUserId = activeOwnerUid,
+                                                onSuccess = { movimentacaoParaEditar = null },
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+
+                            // Compact minimalist header: Data, Turno, Setor (+ Conta for Admin)
+                            MinimalRegistroHeader(
+                                registro = data.registro,
+                                showCreator = viewModel.isAdmin,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+
+                            // Two independent tabs inside the same RegistroDiario
+                            val selectedIndex = if (selectedTab == TipoMovimentacao.SAIDA) 0 else 1
+                            PrimaryTabRow(
+                                selectedTabIndex = selectedIndex,
+                                containerColor = MaterialTheme.colorScheme.background,
+                                divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline) },
+                                indicator = {
+                                    TabRowDefaults.PrimaryIndicator(
+                                        modifier = Modifier.tabIndicatorOffset(selectedIndex),
+                                        width = Dp.Unspecified,
+                                        color = activeAccent,
+                                        height = 2.5.dp,
+                                    )
+                                },
+                            ) {
+                                Tab(
+                                    selected = selectedTab == TipoMovimentacao.SAIDA,
+                                    onClick = { selectedTab = TipoMovimentacao.SAIDA },
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.CallMade,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = stringResource(id = R.string.tab_saidas),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    },
+                                    selectedContentColor = semantic.saidaAccent,
+                                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("tab_saidas"),
+                                )
+                                Tab(
+                                    selected = selectedTab == TipoMovimentacao.RETORNO,
+                                    onClick = { selectedTab = TipoMovimentacao.RETORNO },
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.CallReceived,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = stringResource(id = R.string.tab_retornos),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    },
+                                    selectedContentColor = semantic.retornoAccent,
+                                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("tab_retornos"),
+                                )
+                            }
+
+                            val skusFiltrados = remember(skusAtivos, searchQuery) {
+                                filtrarSkusPorBusca(skusAtivos, searchQuery)
+                            }
+
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 12.dp,
+                                    bottom = 96.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (skusAtivos.isNotEmpty()) {
+                                    item(key = "search_bar") {
+                                        OutlinedTextField(
+                                            value = searchQuery,
+                                            onValueChange = { searchQuery = it },
+                                            placeholder = { Text("Buscar") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Search,
+                                                    contentDescription = null,
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                if (searchQuery.isNotEmpty()) {
+                                                    IconButton(onClick = { searchQuery = "" }) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Close,
+                                                            contentDescription = "Limpar busca",
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("buscar_movimentacoes_input"),
+                                        )
+                                    }
+                                }
+
+                                if (skusAtivos.isEmpty()) {
+                                    item(key = "empty_tab") {
+                                        EmptyTabMinimalCard(
+                                            tipo = selectedTab,
+                                            accentColor = activeAccent,
+                                            onRegistrarClick = {
+                                                viewModel.clearActionError()
+                                                movimentacaoParaEditar = null
+                                                showFormSheet = true
+                                            },
+                                        )
+                                    }
+                                } else if (skusFiltrados.isEmpty()) {
+                                    item(key = "empty_search") {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = "Nenhum SKU ou lote corresponde a \"$searchQuery\".",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(20.dp),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        items = skusFiltrados,
+                                        key = { "${selectedTab.code}_${it.skuKey}" },
+                                    ) { skuGrupo ->
+                                        SkuAgrupadoCard(
+                                            skuGrupo = skuGrupo,
+                                            accentColor = activeAccent,
+                                            onEditMovimentacao = { mov ->
+                                                viewModel.clearActionError()
+                                                movimentacaoParaEditar = mov
+                                            },
+                                            onDeleteMovimentacao = { mov ->
+                                                movimentacaoParaExcluir = mov
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun filtrarSkusPorBusca(
+    skus: List<SkuAgrupado>,
+    query: String,
+): List<SkuAgrupado> {
+    val q = normalizarTextoBusca(query)
+    if (q.isEmpty()) return skus
+
+    return skus.mapNotNull { skuGrupo ->
+        val matchesSkuOrDesc = correspondeBuscaTexto(skuGrupo.skuDisplay, q) ||
+            skuGrupo.descricoes.any { correspondeBuscaTexto(it, q) }
+
+        if (matchesSkuOrDesc) {
+            skuGrupo
+        } else {
+            val matchingLotes = skuGrupo.lotes.filter { lote ->
+                correspondeBuscaTexto(lote.loteDisplay, q)
+            }
+            if (matchingLotes.isEmpty()) {
+                null
+            } else {
+                skuGrupo.copy(
+                    lotes = matchingLotes,
+                    totalQuantidade = matchingLotes.sumOf { it.totalQuantidade },
+                    totalPaletes = matchingLotes.sumOf { it.totalPaletes },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimalRegistroHeader(
+    registro: RegistroDiario,
+    showCreator: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "${formatIsoDateToBr(registro.dataReferencia)} • ${registro.turno}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = registro.setor,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (showCreator && (registro.criadoPorEmail.isNotBlank() || registro.criadoPorNome.isNotBlank() || registro.userId.isNotBlank())) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Conta: ${registro.autorDisplay}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyTabMinimalCard(
+    tipo: TipoMovimentacao,
+    accentColor: Color,
+    onRegistrarClick: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = if (tipo == TipoMovimentacao.SAIDA) {
+                    "Nenhuma saída registrada"
+                } else {
+                    "Nenhum retorno registrado"
+                },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Os lançamentos serão agrupados automaticamente por SKU e depois por lote.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = onRegistrarClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accentColor,
+                    contentColor = Color.White,
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(imageVector = Icons.Filled.Add, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (tipo == TipoMovimentacao.SAIDA) {
+                        "Adicionar Saída"
+                    } else {
+                        "Adicionar Retorno"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+    }
+}

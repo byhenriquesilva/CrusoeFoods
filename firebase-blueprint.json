@@ -1,0 +1,240 @@
+{
+  "entities": {
+    "RegistroDiario": {
+      "title": "RegistroDiario",
+      "description": "Registro diário independente por data, turno e setor, contendo abas de saídas e retornos de materiais.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado proprietário do registro."
+        },
+        "dataReferencia": {
+          "type": "string",
+          "description": "Data de referência do registro no formato YYYY-MM-DD."
+        },
+        "turno": {
+          "type": "string",
+          "enum": ["1º Turno", "2º Turno"],
+          "description": "Turno de operação (1º Turno ou 2º Turno)."
+        },
+        "setor": {
+          "type": "string",
+          "description": "Setor operacional (ex.: Despaletização, Encaixotamento, Cozinha ou setor cadastrado)."
+        },
+        "criadoPorNome": {
+          "type": "string",
+          "description": "Nome do usuário que criou o registro."
+        },
+        "criadoPorEmail": {
+          "type": "string",
+          "description": "E-mail do usuário que criou o registro (visível ao administrador)."
+        },
+        "criadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário de criação definidos via FieldValue.serverTimestamp()."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário da última atualização definidos via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "dataReferencia", "turno", "setor", "criadoEm", "atualizadoEm"]
+    },
+    "Movimentacao": {
+      "title": "Movimentacao",
+      "description": "Lançamento individual de saída ou retorno de material vinculado a um registro diário.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado proprietário da movimentação."
+        },
+        "registroDiarioId": {
+          "type": "string",
+          "description": "ID do registro diário pai."
+        },
+        "tipo": {
+          "type": "string",
+          "enum": ["SAIDA", "RETORNO"],
+          "description": "Tipo da movimentação determinado pela aba ativa (SAIDA ou RETORNO)."
+        },
+        "sku": {
+          "type": "string",
+          "description": "Código SKU do material."
+        },
+        "descricao": {
+          "type": "string",
+          "description": "Descrição do material."
+        },
+        "lote": {
+          "type": "string",
+          "description": "Identificação do lote do material."
+        },
+        "quantidade": {
+          "type": "integer",
+          "description": "Quantidade de unidades registrada."
+        },
+        "numeroPaletes": {
+          "type": "integer",
+          "description": "Número de paletes registrado."
+        },
+        "produtoId": {
+          "type": "string",
+          "description": "Referência lógica opcional ao produto no catálogo no momento do lançamento."
+        },
+        "lancadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário exatos do lançamento definidos via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "registroDiarioId", "tipo", "sku", "descricao", "lote", "quantidade", "numeroPaletes", "lancadoEm"]
+    },
+    "ProdutoCatalogo": {
+      "title": "ProdutoCatalogo",
+      "description": "Produto cadastrado no catálogo global compartilhado do almoxarifado para autocompletar SKU e descrição.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado que adicionou o produto."
+        },
+        "sku": {
+          "type": "string",
+          "description": "Código SKU único do produto no catálogo."
+        },
+        "nomeItem": {
+          "type": "string",
+          "description": "Nome do item / descrição padrão do produto."
+        },
+        "criadoPorNome": {
+          "type": "string",
+          "description": "Nome do usuário que adicionou o produto."
+        },
+        "criadoPorEmail": {
+          "type": "string",
+          "description": "E-mail do usuário que adicionou o produto."
+        },
+        "criadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário de criação definidos via FieldValue.serverTimestamp()."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário da última alteração definidos via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "sku", "nomeItem", "criadoEm", "atualizadoEm"]
+    },
+    "SetorCadastrado": {
+      "title": "SetorCadastrado",
+      "description": "Setor operacional personalizado cadastrado pelo usuário.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado proprietário do setor."
+        },
+        "nome": {
+          "type": "string",
+          "description": "Nome do setor cadastrado."
+        },
+        "criadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário de cadastro definidos via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "nome", "criadoEm"]
+    },
+    "ContaConectada": {
+      "title": "ContaConectada",
+      "description": "Registro da conta Google autenticada para listagem administrativa e filtragem por usuário.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado."
+        },
+        "nome": {
+          "type": "string",
+          "description": "Nome de exibição da conta."
+        },
+        "email": {
+          "type": "string",
+          "description": "E-mail da conta autenticada."
+        },
+        "ultimoAcessoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e hora da última conexão registrada."
+        }
+      },
+      "required": ["userId", "nome", "email", "ultimoAcessoEm"]
+    },
+    "AtualizacaoConfig": {
+      "title": "AtualizacaoConfig",
+      "description": "Configuração do repositório GitHub oficial para verificação de atualizações do aplicativo.",
+      "type": "object",
+      "properties": {
+        "githubRepo": {
+          "type": "string",
+          "description": "Slug owner/repo do repositório GitHub de releases."
+        },
+        "atualizadoPorEmail": {
+          "type": "string",
+          "description": "E-mail do administrador que configurou o repositório."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e hora da atualização da configuração via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["githubRepo", "atualizadoEm"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/registros_diarios/{registroId}": {
+      "schema": {
+        "$ref": "#/entities/RegistroDiario"
+      },
+      "description": "Registros diários de operação do usuário (o administrador henrysilva1707@gmail.com possui acesso global via collectionGroup)."
+    },
+    "/users/{userId}/registros_diarios/{registroId}/movimentacoes/{movimentacaoId}": {
+      "schema": {
+        "$ref": "#/entities/Movimentacao"
+      },
+      "description": "Movimentações de saída e retorno vinculadas a um registro diário."
+    },
+    "/produtos/{produtoId}": {
+      "schema": {
+        "$ref": "#/entities/ProdutoCatalogo"
+      },
+      "description": "Catálogo global de produtos (SKU e nome do item) compartilhado entre contas conectadas."
+    },
+    "/users/{userId}/setores/{setorId}": {
+      "schema": {
+        "$ref": "#/entities/SetorCadastrado"
+      },
+      "description": "Setores adicionais cadastrados pelo usuário."
+    },
+    "/contas_conectadas/{userId}": {
+      "schema": {
+        "$ref": "#/entities/ContaConectada"
+      },
+      "description": "Contas conectadas ao aplicativo (listagem exclusiva do administrador)."
+    },
+    "/configuracoes/{configId}": {
+      "schema": {
+        "$ref": "#/entities/AtualizacaoConfig"
+      },
+      "description": "Configurações globais do aplicativo (ex.: atualizacoes), leitura para usuários autenticados e escrita exclusiva do administrador."
+    }
+  }
+}

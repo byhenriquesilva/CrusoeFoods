@@ -1,0 +1,263 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() == 'henrysilva1707@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidRegistroDiario(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.dataReferencia is string &&
+             data.dataReferencia.size() == 10 &&
+             data.dataReferencia.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.turno is string &&
+             data.turno in ['1º Turno', '2º Turno'] &&
+             data.setor is string &&
+             data.setor.size() >= 1 &&
+             data.setor.size() <= 80 &&
+             (!('criadoPorNome' in data) || (data.criadoPorNome is string && data.criadoPorNome.size() <= 120)) &&
+             (!('criadoPorEmail' in data) || (data.criadoPorEmail is string && data.criadoPorEmail.size() <= 160)) &&
+             data.criadoEm is timestamp &&
+             data.criadoEm <= request.time &&
+             data.atualizadoEm is timestamp &&
+             data.atualizadoEm <= request.time;
+    }
+
+    function isValidMovimentacao(data, userId, registroId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.registroDiarioId is string &&
+             data.registroDiarioId == registroId &&
+             data.tipo is string &&
+             data.tipo in ['SAIDA', 'RETORNO'] &&
+             data.sku is string &&
+             data.sku.size() >= 1 &&
+             data.sku.size() <= 64 &&
+             data.descricao is string &&
+             data.descricao.size() >= 1 &&
+             data.descricao.size() <= 160 &&
+             data.lote is string &&
+             data.lote.size() >= 0 &&
+             data.lote.size() <= 64 &&
+             data.quantidade is int &&
+             data.quantidade >= 1 &&
+             data.quantidade <= 10000000 &&
+             data.numeroPaletes is int &&
+             data.numeroPaletes >= 0 &&
+             data.numeroPaletes <= 100000 &&
+             (!('produtoId' in data) || (data.produtoId is string && data.produtoId.size() <= 128)) &&
+             data.lancadoEm is timestamp &&
+             data.lancadoEm <= request.time;
+    }
+
+    function isValidProdutoCatalogo(data, expectedUserId) {
+      return data.userId is string &&
+             (expectedUserId == null ? data.userId.size() >= 1 && data.userId.size() <= 128 : data.userId == expectedUserId) &&
+             data.sku is string &&
+             data.sku.size() >= 1 &&
+             data.sku.size() <= 64 &&
+             data.nomeItem is string &&
+             data.nomeItem.size() >= 1 &&
+             data.nomeItem.size() <= 160 &&
+             (!('criadoPorNome' in data) || (data.criadoPorNome is string && data.criadoPorNome.size() <= 120)) &&
+             (!('criadoPorEmail' in data) || (data.criadoPorEmail is string && data.criadoPorEmail.size() <= 160)) &&
+             data.criadoEm is timestamp &&
+             data.criadoEm <= request.time &&
+             data.atualizadoEm is timestamp &&
+             data.atualizadoEm <= request.time;
+    }
+
+    function isValidSetorCadastrado(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.nome is string &&
+             data.nome.size() >= 2 &&
+             data.nome.size() <= 60 &&
+             data.criadoEm is timestamp &&
+             data.criadoEm <= request.time;
+    }
+
+    function isValidContaConectada(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.nome is string &&
+             data.nome.size() <= 120 &&
+             data.email is string &&
+             data.email.size() <= 160 &&
+             data.ultimoAcessoEm is timestamp &&
+             data.ultimoAcessoEm <= request.time;
+    }
+
+    function isValidAtualizacaoConfig(data) {
+      return data.githubRepo is string &&
+             data.githubRepo.size() <= 160 &&
+             (data.githubRepo == '' || data.githubRepo.matches('^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$')) &&
+             (!('atualizadoPorEmail' in data) || (data.atualizadoPorEmail is string && data.atualizadoPorEmail.size() <= 160)) &&
+             data.atualizadoEm is timestamp &&
+             data.atualizadoEm <= request.time;
+    }
+
+    // CollectionGroup read access exclusivo para a conta administradora
+    match /{path=**}/registros_diarios/{registroId} {
+      allow read: if isAdmin();
+    }
+
+    match /users/{userId}/registros_diarios/{registroId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(registroId);
+      allow list: if isOwner(userId) || isAdmin();
+
+      allow create: if (isOwner(userId) || isAdmin()) &&
+                       isValidId(registroId) &&
+                       incoming().keys().hasAll(['userId', 'dataReferencia', 'turno', 'setor', 'criadoEm', 'atualizadoEm']) &&
+                       incoming().keys().hasOnly(['userId', 'dataReferencia', 'turno', 'setor', 'criadoPorNome', 'criadoPorEmail', 'criadoEm', 'atualizadoEm']) &&
+                       isValidRegistroDiario(incoming(), userId);
+
+      allow update: if (isOwner(userId) || isAdmin()) &&
+                       isValidId(registroId) &&
+                       isValidRegistroDiario(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().criadoEm == existing().criadoEm &&
+                       incoming().get('criadoPorNome', '') == existing().get('criadoPorNome', '') &&
+                       incoming().get('criadoPorEmail', '') == existing().get('criadoPorEmail', '') &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['dataReferencia', 'turno', 'setor', 'atualizadoEm']);
+
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(registroId);
+
+      match /movimentacoes/{movimentacaoId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(registroId) && isValidId(movimentacaoId);
+        allow list: if (isOwner(userId) || isAdmin()) && isValidId(registroId);
+
+        allow create: if (isOwner(userId) || isAdmin()) &&
+                         isValidId(registroId) &&
+                         isValidId(movimentacaoId) &&
+                         incoming().keys().hasAll(['userId', 'registroDiarioId', 'tipo', 'sku', 'descricao', 'lote', 'quantidade', 'numeroPaletes', 'lancadoEm']) &&
+                         incoming().keys().hasOnly(['userId', 'registroDiarioId', 'tipo', 'sku', 'descricao', 'lote', 'quantidade', 'numeroPaletes', 'produtoId', 'lancadoEm']) &&
+                         isValidMovimentacao(incoming(), userId, registroId) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/registros_diarios/$(registroId));
+
+        allow update: if (isOwner(userId) || isAdmin()) &&
+                         isValidId(registroId) &&
+                         isValidId(movimentacaoId) &&
+                         isValidMovimentacao(incoming(), userId, registroId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().registroDiarioId == existing().registroDiarioId &&
+                         incoming().tipo == existing().tipo &&
+                         incoming().lancadoEm == existing().lancadoEm &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'descricao', 'lote', 'quantidade', 'numeroPaletes', 'produtoId']);
+
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(registroId) && isValidId(movimentacaoId);
+      }
+    }
+
+    // Catálogo global compartilhado entre todas as contas conectadas
+    match /produtos/{produtoId} {
+      allow get: if isSignedIn() && isValidId(produtoId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(produtoId) &&
+                       incoming().keys().hasAll(['userId', 'sku', 'nomeItem', 'criadoEm', 'atualizadoEm']) &&
+                       incoming().keys().hasOnly(['userId', 'sku', 'nomeItem', 'criadoPorNome', 'criadoPorEmail', 'criadoEm', 'atualizadoEm']) &&
+                       isValidProdutoCatalogo(incoming(), request.auth.uid);
+
+      allow update: if isSignedIn() &&
+                       isValidId(produtoId) &&
+                       isValidProdutoCatalogo(incoming(), null) &&
+                       incoming().userId == existing().userId &&
+                       incoming().criadoEm == existing().criadoEm &&
+                       incoming().get('criadoPorNome', '') == existing().get('criadoPorNome', '') &&
+                       incoming().get('criadoPorEmail', '') == existing().get('criadoPorEmail', '') &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'nomeItem', 'atualizadoEm']);
+
+      allow delete: if isSignedIn() && isValidId(produtoId);
+    }
+
+    match /users/{userId}/produtos/{produtoId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(produtoId);
+      allow list: if isOwner(userId) || isAdmin();
+
+      allow create: if (isOwner(userId) || isAdmin()) &&
+                       isValidId(produtoId) &&
+                       incoming().keys().hasAll(['userId', 'sku', 'nomeItem', 'criadoEm', 'atualizadoEm']) &&
+                       incoming().keys().hasOnly(['userId', 'sku', 'nomeItem', 'criadoPorNome', 'criadoPorEmail', 'criadoEm', 'atualizadoEm']) &&
+                       isValidProdutoCatalogo(incoming(), userId);
+
+      allow update: if (isOwner(userId) || isAdmin()) &&
+                       isValidId(produtoId) &&
+                       isValidProdutoCatalogo(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().criadoEm == existing().criadoEm &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'nomeItem', 'atualizadoEm']);
+
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(produtoId);
+    }
+
+    match /users/{userId}/setores/{setorId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(setorId);
+      allow list: if isOwner(userId) || isAdmin();
+
+      allow create: if (isOwner(userId) || isAdmin()) &&
+                       isValidId(setorId) &&
+                       incoming().keys().hasAll(['userId', 'nome', 'criadoEm']) &&
+                       incoming().keys().hasOnly(['userId', 'nome', 'criadoEm']) &&
+                       isValidSetorCadastrado(incoming(), userId);
+
+      allow update: if false;
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(setorId);
+    }
+
+    match /contas_conectadas/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create, update: if isOwner(userId) &&
+                               incoming().keys().hasAll(['userId', 'nome', 'email', 'ultimoAcessoEm']) &&
+                               incoming().keys().hasOnly(['userId', 'nome', 'email', 'ultimoAcessoEm']) &&
+                               isValidContaConectada(incoming(), userId);
+
+      allow delete: if isAdmin();
+    }
+
+    match /configuracoes/{configId} {
+      allow get: if isSignedIn() && configId == 'atualizacoes';
+      allow list: if isAdmin();
+
+      allow create, update: if isAdmin() &&
+                               configId == 'atualizacoes' &&
+                               incoming().keys().hasAll(['githubRepo', 'atualizadoEm']) &&
+                               incoming().keys().hasOnly(['githubRepo', 'atualizadoPorEmail', 'atualizadoEm']) &&
+                               isValidAtualizacaoConfig(incoming());
+
+      allow delete: if isAdmin() && configId == 'atualizacoes';
+    }
+  }
+}

@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Crusoé Foods</string>
+    <string name="sign_in_with_google">Entrar com Google</string>
+    <string name="auth_subtitle">Controle de Registros Diários, Saídas e Retornos de Materiais</string>
+    <string name="action_create_record">CRIAR REGISTRO</string>
+    <string name="tab_saidas">SAÍDAS</string>
+    <string name="tab_retornos">RETORNOS</string>
+</resources>
