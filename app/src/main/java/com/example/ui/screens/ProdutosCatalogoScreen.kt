@@ -60,6 +60,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ProdutoCatalogo
+import com.example.data.model.TurnoLogLimits
 import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.normalizarTextoBusca
 import com.example.ui.components.OfflineSyncBanner
@@ -535,11 +536,12 @@ private fun ProdutoFormSheet(
             OutlinedTextField(
                 value = sku,
                 onValueChange = {
-                    sku = it.uppercase()
+                    sku = it.uppercase().take(TurnoLogLimits.MAX_SKU_LENGTH)
                     localError = null
                 },
                 label = { Text("SKU *") },
                 placeholder = { Text("Ex.: 12345") },
+                supportingText = { Text("${sku.length}/${TurnoLogLimits.MAX_SKU_LENGTH}") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                 modifier = Modifier
@@ -550,11 +552,12 @@ private fun ProdutoFormSheet(
             OutlinedTextField(
                 value = nomeItem,
                 onValueChange = {
-                    nomeItem = it
+                    nomeItem = it.take(TurnoLogLimits.MAX_DESCRICAO_LENGTH)
                     localError = null
                 },
                 label = { Text("NOME DO ITEM *") },
                 placeholder = { Text("Ex.: Produto A") },
+                supportingText = { Text("${nomeItem.length}/${TurnoLogLimits.MAX_DESCRICAO_LENGTH}") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier
@@ -585,8 +588,14 @@ private fun ProdutoFormSheet(
                     val trimmedSku = sku.trim()
                     val trimmedNome = nomeItem.trim()
                     when {
+                        produtoExistente != null && produtoExistente.id.isBlank() ->
+                            localError = "ID do produto inválido para edição."
                         trimmedSku.isBlank() -> localError = "Informe o SKU do produto."
+                        trimmedSku.length > TurnoLogLimits.MAX_SKU_LENGTH ->
+                            localError = "O SKU deve ter no máximo ${TurnoLogLimits.MAX_SKU_LENGTH} caracteres."
                         trimmedNome.isBlank() -> localError = "Informe o Nome do Item."
+                        trimmedNome.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH ->
+                            localError = "O Nome do Item deve ter no máximo ${TurnoLogLimits.MAX_DESCRICAO_LENGTH} caracteres."
                         else -> onSubmit(trimmedSku, trimmedNome)
                     }
                 },

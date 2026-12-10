@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +45,8 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 fun SkuAgrupadoCard(
     skuGrupo: SkuAgrupado,
     accentColor: Color,
+    onViewMovimentacao: (Movimentacao) -> Unit = {},
+    onDuplicateMovimentacao: (Movimentacao) -> Unit = {},
     onEditMovimentacao: (Movimentacao) -> Unit,
     onDeleteMovimentacao: (Movimentacao) -> Unit,
 ) {
@@ -138,6 +141,8 @@ fun SkuAgrupadoCard(
                                 skuKey = skuGrupo.skuKey,
                                 loteGrupo = loteGrupo,
                                 accentColor = accentColor,
+                                onViewMovimentacao = onViewMovimentacao,
+                                onDuplicateMovimentacao = onDuplicateMovimentacao,
                                 onEditMovimentacao = onEditMovimentacao,
                                 onDeleteMovimentacao = onDeleteMovimentacao,
                             )
@@ -154,6 +159,8 @@ private fun LoteNoSkuItem(
     skuKey: String,
     loteGrupo: LoteNoSku,
     accentColor: Color,
+    onViewMovimentacao: (Movimentacao) -> Unit,
+    onDuplicateMovimentacao: (Movimentacao) -> Unit,
     onEditMovimentacao: (Movimentacao) -> Unit,
     onDeleteMovimentacao: (Movimentacao) -> Unit,
 ) {
@@ -235,6 +242,9 @@ private fun LoteNoSkuItem(
                         loteGrupo.lancamentos.forEach { lancamento ->
                             LancamentoIndividualRow(
                                 movimentacao = lancamento,
+                                accentColor = accentColor,
+                                onViewClick = { onViewMovimentacao(lancamento) },
+                                onDuplicateClick = { onDuplicateMovimentacao(lancamento) },
                                 onEditClick = { onEditMovimentacao(lancamento) },
                                 onDeleteClick = { onDeleteMovimentacao(lancamento) },
                             )
@@ -249,10 +259,14 @@ private fun LoteNoSkuItem(
 @Composable
 private fun LancamentoIndividualRow(
     movimentacao: Movimentacao,
+    accentColor: Color,
+    onViewClick: () -> Unit,
+    onDuplicateClick: () -> Unit,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
     Surface(
+        onClick = onViewClick,
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
@@ -263,13 +277,13 @@ private fun LancamentoIndividualRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 val rowSummary = if (movimentacao.numeroPaletes > 0L) {
                     val paletesText = if (movimentacao.numeroPaletes == 1L) {
@@ -288,23 +302,50 @@ private fun LancamentoIndividualRow(
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                val loteTexto = movimentacao.lote.trim().let {
+                    if (it.isBlank()) "Sem lote" else "Lote $it"
+                }
                 Text(
-                    text = formatTimestampFull(movimentacao.lancadoEm),
-                    style = MaterialTheme.typography.bodySmall,
+                    text = loteTexto,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (movimentacao.descricao.isNotBlank()) {
+                if (movimentacao.numeroOrdem.isNotBlank()) {
                     Text(
-                        text = movimentacao.descricao,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Ordem ${movimentacao.numeroOrdem.trim()}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Text(
+                    text = formatTimestampFull(movimentacao.lancadoEm),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onDuplicateClick,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("duplicar_lancamento_${movimentacao.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = "Duplicar item",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
                 IconButton(
                     onClick = onEditClick,
                     modifier = Modifier
@@ -335,3 +376,4 @@ private fun LancamentoIndividualRow(
         }
     }
 }
+

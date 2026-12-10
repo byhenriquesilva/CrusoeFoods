@@ -1,9 +1,18 @@
 package com.example.data.repository
 
+import android.graphics.Bitmap
 import com.example.base.FirestoreEmulatorTestBase
+import com.example.data.model.PalletDetails
+import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.agruparMovimentacoesPorSkuELote
 import com.example.data.model.filtrarSugestoesProdutos
+import com.example.data.scanner.PalletSheetAnalyzer
+import com.example.data.scanner.ScannedPalletData
+import com.example.data.update.GitHubReleaseFetcher
+import com.example.data.update.GitHubReleaseInfo
+import com.example.data.update.UpdateDownloadState
+import com.example.ui.viewmodel.TurnoLogViewModel
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
@@ -798,6 +807,494 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
             aliceRepo.observeAtualizacoesConfig().first { it?.githubRepo == "henrysilva1707/crusoe-foods" }
         }
         assertEquals("henrysilva1707/crusoe-foods", configNoUsuario?.githubRepo)
+    }
+
+    @Test
+    fun editarMovimentacaoSemProdutoId_limpaProdutoIdNoFirestore() = runBlocking {
+        signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+        val prodId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.cadastrarProduto("CLR-01", "Produto Vinculado").getOrThrow()
+        }
+        val regId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.criarRegistroDiario("2026-11-25", "1º Turno", "Cozinha").getOrThrow()
+        }
+        val movId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.adicionarMovimentacao(
+                registroDiarioId = regId,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "CLR-01",
+                descricao = "Produto Vinculado",
+                lote = "L1",
+                quantidade = 10L,
+                numeroPaletes = 1L,
+                produtoId = prodId,
+            ).getOrThrow()
+        }
+
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.atualizarMovimentacao(
+                registroDiarioId = regId,
+                movimentacaoId = movId,
+                sku = "MANUAL-99",
+                descricao = "Item Digitado Manualmente",
+                lote = "L2",
+                quantidade = 25L,
+                numeroPaletes = 1L,
+                produtoId = "",
+            ).getOrThrow()
+        }
+
+        val movs = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.getMovimentacoes(regId).getOrThrow()
+        }
+        assertEquals(1, movs.size)
+        assertEquals("MANUAL-99", movs.first().sku)
+        assertEquals("", movs.first().produtoId)
+    }
+
+    @Test
+    fun atualizarProdutoSemId_retornaFalhaEmVezDeDerrubarApp() = runBlocking {
+        signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+
+        val result = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.atualizarProduto(
+                produto = ProdutoCatalogo(id = "", sku = "SEM-ID", nomeItem = "Teste"),
+                novoSku = "SEM-ID",
+                novoNomeItem = "Atualizado",
+            )
+        }
+        assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun restaurarBackupJson_ignoraItensInvalidosEDatasImpossiveisSemPararRestauracao() = runBlocking {
+        val uid = signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+
+        val skuValido = "BKP-${UUID.randomUUID().toString().take(6).uppercase()}"
+        val backupJson = """
+            {
+              "versao": 1,
+              "produtos": [
+                "item_nao_objeto",
+                { "id": "prod_invalido", "sku": "", "nomeItem": "Sem SKU" },
+                { "id": "prod_valido_1", "sku": "$skuValido", "nomeItem": "Óleo Backup Válido" }
+              ],
+              "setores": [
+                { "id": "setor_curto", "nome": "A" },
+                { "id": "setor_valido_1", "nome": "Expedição Backup" }
+              ],
+              "registros_diarios": [
+                {
+                  "id": "reg_data_impossivel",
+                  "dataReferencia": "2026-02-31",
+                  "turno": "1º Turno",
+                  "setor": "Cozinha",
+                  "movimentacoes": [
+                    { "tipo": "SAIDA", "sku": "X", "descricao": "X", "quantidade": 10, "numeroPaletes": 1 }
+                  ]
+                },
+                {
+                  "id": "reg_valido_bkp",
+                  "dataReferencia": "2026-11-26",
+                  "turno": "2º Turno",
+                  "setor": "Expedição Backup",
+                  "movimentacoes": [
+                    "mov_malformada",
+                    { "tipo": "SAIDA", "sku": "OUTRO", "descricao": "Qtd Inválida", "quantidade": -5, "numeroPaletes": 1 },
+                    { "tipo": "SAIDA", "sku": "$skuValido", "descricao": "Óleo Backup Válido", "lote": "LB-1", "quantidade": 120, "numeroPaletes": 1 }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val summary = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.importarBackupJson(backupJson).getOrThrow()
+        }
+        assertEquals(1, summary.produtosRestaurados)
+        assertEquals(1, summary.setoresRestaurados)
+        assertEquals(1, summary.registrosRestaurados)
+        assertEquals(1, summary.movimentacoesRestauradas)
+
+        val regValido = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.getRegistroDiario("reg_valido_bkp", ownerUserId = uid).getOrThrow()
+        }
+        assertNotNull(regValido)
+        val regInvalido = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.getRegistroDiario("reg_data_impossivel", ownerUserId = uid).getOrThrow()
+        }
+        assertEquals(null, regInvalido)
+    }
+
+    @Test
+    fun duplicarMovimentacaoViaViewModel_criaNovoItemIdenticoNoMesmoRegistroDiario() = runBlocking {
+        val uid = signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+
+        val regId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.criarRegistroDiario("2026-11-20", "1º Turno", "Cozinha").getOrThrow()
+        }
+        val origId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.adicionarMovimentacao(
+                registroDiarioId = regId,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "DUP-1",
+                descricao = "Óleo Duplicado",
+                lote = "L-10",
+                quantidade = 500L,
+                numeroPaletes = 2L,
+                produtoId = "prod_dup_1",
+            ).getOrThrow()
+        }
+
+        val movOrigem = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.getMovimentacoes(regId, ownerUserId = uid).getOrThrow().single()
+        }
+        assertEquals(origId, movOrigem.id)
+
+        val vm = TurnoLogViewModel(
+            repository = repo,
+            currentUserId = uid,
+            currentUserEmail = ALICE_EMAIL,
+        )
+
+        var duplicatedId: String? = null
+        vm.duplicarMovimentacao(
+            registroDiarioId = regId,
+            movimentacao = movOrigem,
+            ownerUserId = uid,
+            onSuccess = { newId -> duplicatedId = newId },
+        )
+
+        val deadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+        while (duplicatedId == null && vm.actionError.value == null && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals(null, vm.actionError.value)
+        assertNotNull(duplicatedId)
+        assertTrue(duplicatedId != origId)
+
+        val movs = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.getMovimentacoes(regId, ownerUserId = uid).getOrThrow()
+        }
+        assertEquals(2, movs.size)
+        val duplicada = movs.firstOrNull { it.id == duplicatedId }
+        assertNotNull(duplicada)
+        assertEquals(movOrigem.tipo, duplicada?.tipo)
+        assertEquals(movOrigem.sku, duplicada?.sku)
+        assertEquals(movOrigem.descricao, duplicada?.descricao)
+        assertEquals(movOrigem.lote, duplicada?.lote)
+        assertEquals(movOrigem.quantidade, duplicada?.quantidade)
+        assertEquals(movOrigem.numeroPaletes, duplicada?.numeroPaletes)
+        assertEquals(movOrigem.produtoId, duplicada?.produtoId)
+    }
+
+    @Test
+    fun adminTrocarRepositorioGithub_limpaVersaoAnteriorEmCache() = runBlocking {
+        val adminUid = signInVerifiedUser(ADMIN_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+
+        val fetcher = object : GitHubReleaseFetcher {
+            override suspend fun fetchLatestRelease(
+                repoSlug: String,
+                currentVersion: String,
+            ): Result<GitHubReleaseInfo> {
+                return if (repoSlug == "henry/repo-antigo") {
+                    Result.success(
+                        GitHubReleaseInfo(
+                            tagName = "v9.0.0",
+                            versionLabel = "9.0.0",
+                            title = "Antigo",
+                            releaseNotes = "Antigo",
+                            htmlUrl = "https://github.com/henry/repo-antigo/releases/tag/v9.0.0",
+                            apkDownloadUrl = "https://github.com/henry/repo-antigo/releases/download/v9.0.0/app.apk",
+                            isUpdateAvailable = true,
+                        )
+                    )
+                } else {
+                    Result.success(
+                        GitHubReleaseInfo(
+                            tagName = "v1.1.2",
+                            versionLabel = "1.1.2",
+                            title = "Atual",
+                            releaseNotes = "Atual",
+                            htmlUrl = "https://github.com/henry/repo-novo/releases/tag/v1.1.2",
+                            apkDownloadUrl = null,
+                            isUpdateAvailable = false,
+                        )
+                    )
+                }
+            }
+        }
+
+        val vm = TurnoLogViewModel(
+            repository = repo,
+            currentUserId = adminUid,
+            currentUserEmail = ADMIN_EMAIL,
+            currentAppVersion = "1.1.2",
+            gitHubReleaseFetcher = fetcher,
+        )
+
+        vm.salvarRepositorioGithub("henry/repo-antigo")
+        val antigoDeadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+        while (vm.updateState.value.latestRelease?.tagName != "v9.0.0" &&
+            System.currentTimeMillis() < antigoDeadline
+        ) {
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals("henry/repo-antigo", vm.updateState.value.repoSlug)
+        assertTrue(vm.updateState.value.hasUpdate)
+
+        vm.salvarRepositorioGithub("henry/repo-novo")
+        val novoDeadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+        while (vm.updateState.value.repoSlug != "henry/repo-novo" &&
+            System.currentTimeMillis() < novoDeadline
+        ) {
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals("henry/repo-novo", vm.updateState.value.repoSlug)
+        val finalDeadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+        while (vm.updateState.value.latestRelease?.tagName == "v9.0.0" &&
+            System.currentTimeMillis() < finalDeadline
+        ) {
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals(false, vm.updateState.value.hasUpdate)
+        assertTrue(vm.updateState.value.downloadState is UpdateDownloadState.Idle)
+    }
+
+    @Test
+    fun escanearFolhaPalete_salvaAutomaticamenteTodosOsCamposNoFirestoreERevisaoParaLeituraParcial() = runBlocking {
+        val uid = signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+
+        val regId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.criarRegistroDiario("2026-12-09", "1º Turno", "Encaixotamento").getOrThrow()
+        }
+
+        val fakeCompleteAnalyzer = object : PalletSheetAnalyzer {
+            override suspend fun analyzePalletSheet(bitmap: Bitmap): Result<ScannedPalletData> =
+                Result.success(
+                    ScannedPalletData(
+                        referencia = "2600040",
+                        lote = "LO6-272",
+                        descricao = "CP RO-170 AT SOLIDO OLEO",
+                        quantidade = 6300L,
+                        palletDetails = PalletDetails(
+                            materiaPrima = "LI607221",
+                            numeroPrensa = "01",
+                            numeroOrdem = "18",
+                            dataFabricacao = "29.09.2026",
+                            horaCriacao = "18:38:10",
+                            paleteMp = "2603380-2642546-003",
+                            sscc = "378989431633758378",
+                            codigoBarras = "(00)378989431633758378",
+                        ),
+                    )
+                )
+        }
+
+        val vmComplete = TurnoLogViewModel(
+            repository = repo,
+            currentUserId = uid,
+            currentUserEmail = ALICE_EMAIL,
+            palletSheetAnalyzer = fakeCompleteAnalyzer,
+        )
+
+        var savedSku: String? = null
+        var savedQuantidade: Long? = null
+        var draftForReview: com.example.data.model.Movimentacao? = null
+        val sampleBitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        vmComplete.escanearESalvarFolhaPalete(
+            registroDiarioId = regId,
+            tipo = TipoMovimentacao.SAIDA,
+            bitmap = sampleBitmap,
+            ownerUserId = uid,
+            onAutoSaved = { sku, qtd ->
+                savedSku = sku
+                savedQuantidade = qtd
+            },
+            onNeedsReview = { draft -> draftForReview = draft },
+        )
+
+        val deadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+        while (savedSku == null && vmComplete.scanError.value == null && System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals(null, vmComplete.scanError.value)
+        assertEquals("2600040", savedSku)
+        assertEquals(6300L, savedQuantidade)
+        assertEquals(null, draftForReview)
+
+        val savedMov = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.getMovimentacoes(regId, ownerUserId = uid).getOrThrow().single()
+        }
+        assertEquals("2600040", savedMov.sku)
+        assertEquals("LO6-272", savedMov.lote)
+        assertEquals("CP RO-170 AT SOLIDO OLEO", savedMov.descricao)
+        assertEquals(6300L, savedMov.quantidade)
+        assertEquals(1L, savedMov.numeroPaletes)
+        assertEquals("LI607221", savedMov.materiaPrima)
+        assertEquals("01", savedMov.numeroPrensa)
+        assertEquals("18", savedMov.numeroOrdem)
+        assertEquals("29.09.2026", savedMov.dataFabricacao)
+        assertEquals("18:38:10", savedMov.horaCriacao)
+        assertEquals("2603380-2642546-003", savedMov.paleteMp)
+        assertEquals("378989431633758378", savedMov.sscc)
+        assertEquals("(00)378989431633758378", savedMov.codigoBarras)
+
+        // Backup export & restore preserves all 8 pallet metadata fields
+        val backupJson = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.exportarBackupJson().getOrThrow()
+        }
+        assertTrue(backupJson.contains("LI607221"))
+        assertTrue(backupJson.contains("378989431633758378"))
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.excluirRegistroDiarioCompleto(regId, ownerUserId = uid).getOrThrow()
+            repo.importarBackupJson(backupJson).getOrThrow()
+        }
+        val restoredMov = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.getMovimentacoes(regId, ownerUserId = uid).getOrThrow().single()
+        }
+        assertEquals("LI607221", restoredMov.materiaPrima)
+        assertEquals("2603380-2642546-003", restoredMov.paleteMp)
+        assertEquals("(00)378989431633758378", restoredMov.codigoBarras)
+
+        // Partial scan (e.g., missing quantity) routes to review sheet instead of failing
+        val fakePartialAnalyzer = object : PalletSheetAnalyzer {
+            override suspend fun analyzePalletSheet(bitmap: Bitmap): Result<ScannedPalletData> =
+                Result.success(
+                    ScannedPalletData(
+                        referencia = "2600040",
+                        lote = "LO6-272",
+                        descricao = "CP RO-170 AT SOLIDO OLEO",
+                        quantidade = 0L,
+                        palletDetails = PalletDetails(materiaPrima = "LI607221"),
+                    )
+                )
+        }
+        val vmPartial = TurnoLogViewModel(
+            repository = repo,
+            currentUserId = uid,
+            currentUserEmail = ALICE_EMAIL,
+            palletSheetAnalyzer = fakePartialAnalyzer,
+        )
+        var partialSaved = false
+        var partialDraft: com.example.data.model.Movimentacao? = null
+        vmPartial.escanearESalvarFolhaPalete(
+            registroDiarioId = regId,
+            tipo = TipoMovimentacao.RETORNO,
+            bitmap = sampleBitmap,
+            ownerUserId = uid,
+            onAutoSaved = { _, _ -> partialSaved = true },
+            onNeedsReview = { draft -> partialDraft = draft },
+        )
+
+        val partialDeadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+        while (partialDraft == null && vmPartial.scanError.value == null && System.currentTimeMillis() < partialDeadline) {
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals(false, partialSaved)
+        assertEquals("2600040", partialDraft?.sku)
+        assertEquals("LI607221", partialDraft?.materiaPrima)
+        assertEquals(TipoMovimentacao.RETORNO.code, partialDraft?.tipo)
+    }
+
+    @Test
+    fun escanearFolhaPalete_bloqueiaDuplicadoQuandoDescricaoLoteEOrdemIguaisMasPermiteSeUmDiferir() = runBlocking {
+        val uid = signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+
+        val regId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.criarRegistroDiario("2026-12-09", "2º Turno", "Encaixotamento").getOrThrow()
+        }
+
+        var nextScan = ScannedPalletData(
+            referencia = "2600040",
+            lote = "LO6-272",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            quantidade = 6300L,
+            palletDetails = PalletDetails(numeroOrdem = "18"),
+        )
+        val sequentialAnalyzer = object : PalletSheetAnalyzer {
+            override suspend fun analyzePalletSheet(bitmap: Bitmap): Result<ScannedPalletData> =
+                Result.success(nextScan)
+        }
+        val vm = TurnoLogViewModel(
+            repository = repo,
+            currentUserId = uid,
+            currentUserEmail = ALICE_EMAIL,
+            palletSheetAnalyzer = sequentialAnalyzer,
+        )
+        val bmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+
+        suspend fun runScanAndAwait(): Pair<Boolean, String?> {
+            var saved = false
+            vm.escanearESalvarFolhaPalete(
+                registroDiarioId = regId,
+                tipo = TipoMovimentacao.SAIDA,
+                bitmap = bmp,
+                ownerUserId = uid,
+                onAutoSaved = { _, _ -> saved = true },
+                onNeedsReview = {},
+            )
+            val dl = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+            while (!saved && vm.scanError.value == null && System.currentTimeMillis() < dl) {
+                kotlinx.coroutines.delay(25)
+            }
+            val err = vm.scanError.value
+            vm.clearScanError()
+            return saved to err
+        }
+
+        // 1º scan -> salvo com sucesso
+        val first = runScanAndAwait()
+        assertEquals(true, first.first)
+        assertEquals(null, first.second)
+
+        // 2º scan idêntico (mesma descrição, lote e nº de ordem) -> bloqueado com mensagem clara
+        nextScan = nextScan.copy(lote = "lo6-272")
+        val duplicate = runScanAndAwait()
+        assertEquals(false, duplicate.first)
+        assertTrue(duplicate.second?.contains("já está registrado") == true)
+
+        // 3º scan com nº de ordem diferente -> permitido
+        nextScan = ScannedPalletData(
+            referencia = "2600040",
+            lote = "LO6-272",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            quantidade = 6300L,
+            palletDetails = PalletDetails(numeroOrdem = "19"),
+        )
+        assertEquals(true, runScanAndAwait().first)
+
+        // 4º scan com lote diferente (mesma descrição e mesma ordem 18) -> permitido
+        nextScan = ScannedPalletData(
+            referencia = "2600040",
+            lote = "LO6-273",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            quantidade = 6300L,
+            palletDetails = PalletDetails(numeroOrdem = "18"),
+        )
+        assertEquals(true, runScanAndAwait().first)
+
+        // 5º scan com descrição diferente (mesmo lote LO6-272 e mesma ordem 18) -> permitido
+        nextScan = ScannedPalletData(
+            referencia = "2600041",
+            lote = "LO6-272",
+            descricao = "CP RO-170 AT NATURAL",
+            quantidade = 6300L,
+            palletDetails = PalletDetails(numeroOrdem = "18"),
+        )
+        assertEquals(true, runScanAndAwait().first)
+
+        val movs = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.getMovimentacoes(regId, ownerUserId = uid).getOrThrow()
+        }
+        assertEquals(4, movs.size)
     }
 
     private companion object {

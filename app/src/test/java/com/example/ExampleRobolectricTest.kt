@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -10,18 +12,25 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.data.model.ContaConectadaResumo
+import com.example.data.model.Movimentacao
+import com.example.data.model.PalletDetails
 import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.TurnoLogLimits
 import com.example.data.repository.TurnoLogRepository
+import com.example.data.scanner.parseScannedPalletJson
 import com.example.data.update.AndroidApkDownloader
 import com.example.data.update.ApkDownloader
 import com.example.data.update.GitHubReleaseFetcher
@@ -33,13 +42,18 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.InetSocketAddress
+import androidx.compose.ui.graphics.Color
+import com.example.data.model.agruparMovimentacoesPorSkuELote
 import com.example.ui.components.AtualizacoesGitHubBottomSheet
 import com.example.ui.components.ContaFiltroSelectorCard
 import com.example.ui.components.ContasConectadasBottomSheet
 import com.example.ui.components.ExcluirRegistroConfirmDialog
+import com.example.ui.components.MovimentacaoDetalheDialog
 import com.example.ui.components.MovimentacaoFormSheet
 import com.example.ui.components.OfflineSyncBanner
 import com.example.ui.components.PeriodoSelectorBar
+import com.example.ui.components.RegistroResumoCard
+import com.example.ui.components.SkuAgrupadoCard
 import com.example.ui.components.UpdateAvailableBanner
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.ContasConectadasContent
@@ -193,7 +207,7 @@ class ExampleRobolectricTest {
                     isSubmitting = false,
                     serverError = null,
                     onDismiss = {},
-                    onSubmit = { _, _, _, _, paletes, _ ->
+                    onSubmit = { _, _, _, _, paletes, _, _ ->
                         submittedPaletes = paletes
                     },
                 )
@@ -232,7 +246,7 @@ class ExampleRobolectricTest {
                     isSubmitting = false,
                     serverError = null,
                     onDismiss = {},
-                    onSubmit = { sku, descricao, _, _, _, produtoId ->
+                    onSubmit = { sku, descricao, _, _, _, produtoId, _ ->
                         submittedSku = sku
                         submittedDescricao = descricao
                         submittedProdutoId = produtoId
@@ -274,7 +288,7 @@ class ExampleRobolectricTest {
                     isSubmitting = false,
                     serverError = null,
                     onDismiss = {},
-                    onSubmit = { sku, _, lote, _, _, _ ->
+                    onSubmit = { sku, _, lote, _, _, _, _ ->
                         submittedSku = sku
                         submittedLote = lote
                     },
@@ -981,5 +995,598 @@ class ExampleRobolectricTest {
         vm.baixarEInstalarAtualizacao()
         assertTrue(vm.updateState.value.downloadState is UpdateDownloadState.Error)
         assertEquals(null, vm.pendingApkInstall.value)
+    }
+
+    @Test
+    fun movimentacaoFormSheet_aoEditarEDigitarOutroItem_limpaProdutoIdAntigo() {
+        var submittedSku: String? = null
+        var submittedDesc: String? = null
+        var submittedProdutoId: String? = "nao_enviado"
+
+        val movExistente = Movimentacao(
+            id = "m_edit_1",
+            registroDiarioId = "r_1",
+            tipo = TipoMovimentacao.SAIDA.code,
+            sku = "12345",
+            descricao = "Óleo Original",
+            lote = "L-01",
+            quantidade = 10L,
+            numeroPaletes = 1L,
+            produtoId = "prod_antigo_123",
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoFormSheet(
+                    tipo = TipoMovimentacao.SAIDA,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = emptyList(),
+                    movimentacaoParaEditar = movExistente,
+                    isSubmitting = false,
+                    serverError = null,
+                    onDismiss = {},
+                    onSubmit = { sku, desc, _, _, _, produtoId, _ ->
+                        submittedSku = sku
+                        submittedDesc = desc
+                        submittedProdutoId = produtoId
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_descricao").performTextInput(" Alterado")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+
+        composeTestRule.waitForIdle()
+        assertEquals("12345", submittedSku)
+        assertTrue(submittedDesc?.contains("Alterado") == true)
+        assertEquals("", submittedProdutoId)
+    }
+
+    @Test
+    fun movimentacaoFormSheet_respeitaLimitesDeTextoEQuantidade() {
+        var submittedCount = 0
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoFormSheet(
+                    tipo = TipoMovimentacao.SAIDA,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = emptyList(),
+                    isSubmitting = false,
+                    serverError = null,
+                    onDismiss = {},
+                    onSubmit = { _, _, _, _, _, _, _ -> submittedCount++ },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_sku").performTextInput("1".repeat(80))
+        composeTestRule.onNodeWithText("${TurnoLogLimits.MAX_SKU_LENGTH}/${TurnoLogLimits.MAX_SKU_LENGTH}")
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_descricao").performTextInput("Item válido")
+        composeTestRule.onNodeWithTag("input_quantidade").performTextInput("10000001")
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+
+        composeTestRule.waitForIdle()
+        assertEquals(0, submittedCount)
+        composeTestRule.onNodeWithText("A quantidade máxima permitida é 10.000.000.").assertIsDisplayed()
+    }
+
+    @Test
+    fun androidApkDownloader_rejeitaUrlHttpExternaMasPermiteLocalhost() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val downloader = AndroidApkDownloader(context.cacheDir)
+        val res = downloader.downloadApk(
+            downloadUrl = "http://example.com/evil.apk",
+            fileName = "evil.apk",
+            expectedSizeBytes = null,
+            onProgress = { _, _ -> },
+        )
+        assertTrue(res.isFailure)
+    }
+
+    @Test
+    fun viewModel_atualizarProdutoSemIdDefineErroSemFecharApp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(
+                context,
+                FirebaseOptions.Builder()
+                    .setApplicationId("com.aistudio.turnolog.vxrpkq")
+                    .setProjectId("demo-no-project")
+                    .setApiKey("fake-api-key")
+                    .build()
+            )
+        }
+        val app = FirebaseApp.getInstance()
+        val db = FirebaseFirestore.getInstance(app, context.getString(R.string.firestore_database_id))
+        val auth = FirebaseAuth.getInstance(app)
+        val prefs = context.getSharedPreferences("test_blank_prod_id_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        val vm = TurnoLogViewModel(
+            repository = TurnoLogRepository(db, auth),
+            currentUserId = "uid_prod_test",
+            prefs = prefs,
+        )
+
+        var successCalled = false
+        vm.atualizarProduto(
+            produto = ProdutoCatalogo(id = "", sku = "111", nomeItem = "Sem ID"),
+            novoSku = "111",
+            novoNomeItem = "Novo Nome",
+            onSuccess = { successCalled = true },
+        )
+
+        assertEquals(false, successCalled)
+        assertEquals("ID do produto inválido para edição.", vm.actionError.value)
+    }
+
+    @Test
+    fun registroResumoCard_naoExibeOpcaoDuplicarNoMenu() {
+        val resumo = RegistroDiarioResumo(
+            registro = RegistroDiario(
+                id = "reg_dup_1",
+                dataReferencia = "2026-11-15",
+                turno = "1º Turno",
+                setor = "Cozinha",
+            ),
+            saidasCount = 3,
+            retornosCount = 1,
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                RegistroResumoCard(
+                    resumo = resumo,
+                    onAbrirClick = {},
+                    onEditarClick = {},
+                    onExcluirClick = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("registro_menu_reg_dup_1").performClick()
+        composeTestRule.onNodeWithTag("registro_duplicar_reg_dup_1").assertDoesNotExist()
+    }
+
+    @Test
+    fun skuAgrupadoCard_exibeBotaoDuplicarEmCadaItemEAcionaCallback() {
+        val mov = Movimentacao(
+            id = "mov_1",
+            sku = "12345",
+            descricao = "Óleo de Algodão",
+            lote = "L-1",
+            quantidade = 100L,
+            numeroPaletes = 2L,
+            tipo = TipoMovimentacao.SAIDA.code,
+            produtoId = "prod_1",
+        )
+        val skuGrupo = agruparMovimentacoesPorSkuELote(listOf(mov)).single()
+        var duplicatedMov: Movimentacao? = null
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                SkuAgrupadoCard(
+                    skuGrupo = skuGrupo,
+                    accentColor = Color(0xFF006D77),
+                    onDuplicateMovimentacao = { duplicatedMov = it },
+                    onEditMovimentacao = {},
+                    onDeleteMovimentacao = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("sku_card_12345").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lote_card_12345_L-1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("duplicar_lancamento_mov_1").assertIsDisplayed().performClick()
+
+        assertEquals("mov_1", duplicatedMov?.id)
+        assertEquals("prod_1", duplicatedMov?.produtoId)
+    }
+
+    @Test
+    fun skuAgrupadoCard_exibeBasicoEOrdemInlineEAoClicarAbreTelaSomenteVisualizacao() {
+        val mov = Movimentacao(
+            id = "mov_pal_1",
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            tipo = TipoMovimentacao.SAIDA.code,
+            materiaPrima = "LI607221",
+            numeroPrensa = "01",
+            numeroOrdem = "18",
+            dataFabricacao = "29.09.2026",
+            horaCriacao = "18:38:10",
+            paleteMp = "2603380-2642546-003",
+            sscc = "378989431633758378",
+            codigoBarras = "(00)378989431633758378",
+        )
+        val skuGrupo = agruparMovimentacoesPorSkuELote(listOf(mov)).single()
+
+        composeTestRule.setContent {
+            var viewingMov by androidx.compose.runtime.remember {
+                mutableStateOf<Movimentacao?>(null)
+            }
+            TurnoLogTheme {
+                Column(modifier = androidx.compose.ui.Modifier.verticalScroll(rememberScrollState())) {
+                    SkuAgrupadoCard(
+                        skuGrupo = skuGrupo,
+                        accentColor = Color(0xFF006D77),
+                        onViewMovimentacao = { viewingMov = it },
+                        onEditMovimentacao = {},
+                        onDeleteMovimentacao = {},
+                    )
+                }
+                if (viewingMov != null) {
+                    MovimentacaoDetalheDialog(
+                        movimentacao = viewingMov!!,
+                        onDismiss = { viewingMov = null },
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("sku_card_2600040").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lote_card_2600040_LO6-272").performClick()
+        composeTestRule.waitForIdle()
+
+        // Na lista individual: quantidade, número de paletes, lote, nº de ordem e data/hora (sem repetir SKU e descrição)
+        composeTestRule.onNodeWithText("6.300 un • 1 palete").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Lote LO6-272").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ordem 18").assertIsDisplayed()
+        composeTestRule.onNodeWithText("SKU 2600040 • Lote LO6-272").assertDoesNotExist()
+        composeTestRule.onNodeWithText("CP RO-170 AT SOLIDO OLEO").assertDoesNotExist()
+        composeTestRule.onNodeWithText("LI607221").assertDoesNotExist()
+        composeTestRule.onNodeWithText("2603380-2642546-003").assertDoesNotExist()
+        composeTestRule.onNodeWithText("378989431633758378").assertDoesNotExist()
+
+        // Ao clicar no palete, abre a tela somente visualização com todos os dados
+        composeTestRule.onNodeWithTag("lancamento_item_mov_pal_1").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("movimentacao_detalhe_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Somente visualização").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2600040").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("CP RO-170 AT SOLIDO OLEO").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("LI607221").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("01").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("18").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("29.09.2026").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("18:38:10").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("2603380-2642546-003").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("378989431633758378").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("(00)378989431633758378").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("fechar_detalhe_movimentacao_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("movimentacao_detalhe_screen").assertDoesNotExist()
+    }
+
+    @Test
+    fun movimentacaoFormSheet_expandeCamposDaFolhaEEnviaPalletDetails() {
+        var submittedDetails: PalletDetails? = null
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoFormSheet(
+                    tipo = TipoMovimentacao.SAIDA,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = emptyList(),
+                    isSubmitting = false,
+                    serverError = null,
+                    onDismiss = {},
+                    onSubmit = { _, _, _, _, _, _, details ->
+                        submittedDetails = details
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_sku").performTextInput("2600040")
+        composeTestRule.onNodeWithTag("input_descricao").performTextInput("CP RO-170 AT SOLIDO OLEO")
+        composeTestRule.onNodeWithTag("input_lote").performTextInput("LO6-272")
+        composeTestRule.onNodeWithTag("input_quantidade").performTextInput("6300")
+
+        composeTestRule.onNodeWithTag("toggle_dados_palete_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("input_materia_prima").performScrollTo().performTextInput("li607221")
+        composeTestRule.onNodeWithTag("input_numero_prensa").performScrollTo().performTextInput("01")
+        composeTestRule.onNodeWithTag("input_numero_ordem").performScrollTo().performTextInput("18")
+        composeTestRule.onNodeWithTag("input_data_fabricacao").performScrollTo().performTextInput("29.09.2026")
+        composeTestRule.onNodeWithTag("input_hora_criacao").performScrollTo().performTextInput("18:38:10")
+        composeTestRule.onNodeWithTag("input_palete_mp").performScrollTo().performTextInput("2603380-2642546-003")
+        composeTestRule.onNodeWithTag("input_sscc").performScrollTo().performTextInput("378989431633758378")
+        composeTestRule.onNodeWithTag("input_codigo_barras").performScrollTo().performTextInput("(00)378989431633758378")
+
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("LI607221", submittedDetails?.materiaPrima)
+        assertEquals("01", submittedDetails?.numeroPrensa)
+        assertEquals("18", submittedDetails?.numeroOrdem)
+        assertEquals("29.09.2026", submittedDetails?.dataFabricacao)
+        assertEquals("18:38:10", submittedDetails?.horaCriacao)
+        assertEquals("2603380-2642546-003", submittedDetails?.paleteMp)
+        assertEquals("378989431633758378", submittedDetails?.sscc)
+        assertEquals("(00)378989431633758378", submittedDetails?.codigoBarras)
+    }
+
+    @Test
+    fun movimentacaoFormSheet_numeroOrdemNoFormularioPrincipalEOpcional() {
+        var lastSubmittedDetails: PalletDetails? = null
+        var submitCount = 0
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoFormSheet(
+                    tipo = TipoMovimentacao.SAIDA,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = emptyList(),
+                    isSubmitting = false,
+                    serverError = null,
+                    onDismiss = {},
+                    onSubmit = { _, _, _, _, _, _, details ->
+                        submitCount++
+                        lastSubmittedDetails = details
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Campo de Nº de Ordem disponível diretamente sem expandir dados extras do palete
+        composeTestRule.onNodeWithTag("input_materia_prima").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("input_numero_ordem").performScrollTo().assertIsDisplayed()
+
+        // Envio sem preencher Nº de Ordem (não obrigatório)
+        composeTestRule.onNodeWithTag("input_sku").performScrollTo().performTextInput("2600040")
+        composeTestRule.onNodeWithTag("input_descricao").performScrollTo().performTextInput("CP RO-170")
+        composeTestRule.onNodeWithTag("input_quantidade").performScrollTo().performTextInput("500")
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, submitCount)
+        assertEquals("", lastSubmittedDetails?.numeroOrdem)
+
+        // Preenche Nº de Ordem no campo principal sem expandir os dados extras
+        composeTestRule.onNodeWithTag("input_numero_ordem").performScrollTo().performTextInput("42")
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(2, submitCount)
+        assertEquals("42", lastSubmittedDetails?.numeroOrdem)
+    }
+
+    @Test
+    fun parseScannedPalletJson_extraiTodosOsCamposDaFolhaDePalete() {
+        val json = """
+            {
+              "referencia": "2600040",
+              "lote": "LO6-272",
+              "descricao": "CP RO-170 AT SOLIDO OLEO",
+              "quantidade": 6300,
+              "materiaPrima": "li607221",
+              "numeroPrensa": "01",
+              "numeroOrdem": "18",
+              "dataFabricacao": "29.09.2026",
+              "horaCriacao": "18:38:10",
+              "paleteMp": "2603380-2642546-003",
+              "sscc": "378989431633758378",
+              "codigoBarras": "(00)378989431633758378"
+            }
+        """.trimIndent()
+
+        val parsed = parseScannedPalletJson(json)
+        assertEquals("2600040", parsed.referencia)
+        assertEquals("LO6-272", parsed.lote)
+        assertEquals("CP RO-170 AT SOLIDO OLEO", parsed.descricao)
+        assertEquals(6300L, parsed.quantidade)
+        assertEquals("LI607221", parsed.palletDetails.materiaPrima)
+        assertEquals("01", parsed.palletDetails.numeroPrensa)
+        assertEquals("18", parsed.palletDetails.numeroOrdem)
+        assertEquals("29.09.2026", parsed.palletDetails.dataFabricacao)
+        assertEquals("18:38:10", parsed.palletDetails.horaCriacao)
+        assertEquals("2603380-2642546-003", parsed.palletDetails.paleteMp)
+        assertEquals("378989431633758378", parsed.palletDetails.sscc)
+        assertEquals("(00)378989431633758378", parsed.palletDetails.codigoBarras)
+        assertTrue(parsed.hasRequiredFields())
+    }
+
+    @Test
+    fun parseScannedPalletJson_derivaSsccQuandoSomenteCodigoBarrasPresente() {
+        val json = """
+            {
+              "referencia": "2600040",
+              "lote": "LO6-272",
+              "descricao": "CP RO-170 AT SOLIDO OLEO",
+              "quantidade": "6.300",
+              "sscc": "",
+              "codigoBarras": "(00)378989431633758378"
+            }
+        """.trimIndent()
+
+        val parsed = parseScannedPalletJson(json)
+        assertEquals(6300L, parsed.quantidade)
+        assertEquals("378989431633758378", parsed.palletDetails.sscc)
+        assertEquals("(00)378989431633758378", parsed.palletDetails.codigoBarras)
+    }
+
+    @Test
+    fun palletScannerDialog_exibeConfirmacaoDeLeituraEDesabilitaBotaoDuranteProcessamento() {
+        composeTestRule.mainClock.autoAdvance = false
+        var scanningState by mutableStateOf(false)
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.PalletScannerDialog(
+                    selectedTab = TipoMovimentacao.SAIDA,
+                    onSelectTab = {},
+                    isScanning = scanningState,
+                    scanError = null,
+                    onClearError = {},
+                    onBitmapCaptured = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.mainClock.advanceTimeByFrame()
+        composeTestRule.onNodeWithTag("capturar_folha_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("scanner_analisando_overlay").assertDoesNotExist()
+
+        composeTestRule.runOnUiThread {
+            scanningState = true
+        }
+        composeTestRule.mainClock.advanceTimeBy(100)
+
+        composeTestRule.onNodeWithTag("scanner_analisando_overlay").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Identificando dados da folha...").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("capturar_folha_button").assertIsNotEnabled()
+    }
+
+    @Test
+    fun registroResumoCard_exibeOpcaoExportarNoMenuEAcionaCallback() {
+        val resumo = RegistroDiarioResumo(
+            registro = RegistroDiario(
+                id = "reg_exp_1",
+                dataReferencia = "2026-12-10",
+                turno = "1º Turno",
+                setor = "Cozinha",
+            ),
+            saidasCount = 3,
+            retornosCount = 1,
+        )
+        var exportedClicked = false
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                RegistroResumoCard(
+                    resumo = resumo,
+                    onAbrirClick = {},
+                    onEditarClick = {},
+                    onExportarClick = { exportedClicked = true },
+                    onExcluirClick = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("registro_menu_reg_exp_1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("registro_exportar_reg_exp_1").assertIsDisplayed().performClick()
+
+        assertTrue(exportedClicked)
+    }
+
+    @Test
+    fun reportExporter_salvaArquivoECriaIntentDeCompartilhamentoValido() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val reg = RegistroDiario(
+            id = "reg_exp_2",
+            dataReferencia = "2026-12-10",
+            turno = "1º Turno",
+            setor = "Extrusão",
+        )
+        val movs = listOf(
+            Movimentacao(
+                id = "m1",
+                tipo = TipoMovimentacao.SAIDA.code,
+                sku = "2600040",
+                descricao = "CP RO-170",
+                lote = "LO6-272",
+                quantidade = 6300L,
+                numeroPaletes = 1L,
+            )
+        )
+
+        val result = runBlocking {
+            com.example.data.export.ReportExporter.exportRegistroReportToDevice(
+                context = context,
+                registro = reg,
+                movimentacoes = movs,
+                format = com.example.data.export.ExportFormat.EXCEL,
+            )
+        }
+        assertTrue(result.isSuccess)
+        val exported = result.getOrThrow()
+        assertTrue(exported.shareFile.exists())
+        assertTrue(exported.shareFile.length() > 500L)
+        assertTrue(exported.fileName.endsWith(".xlsx"))
+
+        val shareIntent = com.example.data.export.ReportExporter.buildShareIntent(context, exported)
+        assertEquals(android.content.Intent.ACTION_CHOOSER, shareIntent.action)
+        val innerIntent = shareIntent.getParcelableExtra(android.content.Intent.EXTRA_INTENT, android.content.Intent::class.java)
+        assertEquals(android.content.Intent.ACTION_SEND, innerIntent?.action)
+        assertEquals(com.example.data.export.ExportFormat.EXCEL.mimeType, innerIntent?.type)
+        val streamUri = innerIntent?.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+        assertTrue(streamUri != null && streamUri.toString().contains("fileprovider"))
+    }
+
+    @Test
+    fun exportarRelatorioDialog_permiteEscolherFormatoEExibeBotaoCompartilhar() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val reg = RegistroDiario(
+            id = "reg_exp_3",
+            dataReferencia = "2026-12-10",
+            turno = "2º Turno",
+            setor = "Cozinha",
+        )
+        val resumo = RegistroDiarioResumo(
+            registro = reg,
+            saidasCount = 1,
+            retornosCount = 0,
+        )
+        var exportState by mutableStateOf<com.example.ui.viewmodel.ExportUiState>(
+            com.example.ui.viewmodel.ExportUiState.Idle
+        )
+        var shareTriggered = false
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.ExportarRelatorioDialog(
+                    resumo = resumo,
+                    exportState = exportState,
+                    onSelectFormat = { fmt ->
+                        val exported = runBlocking {
+                            com.example.data.export.ReportExporter.exportRegistroReportToDevice(
+                                context = context,
+                                registro = reg,
+                                movimentacoes = emptyList(),
+                                format = fmt,
+                            ).getOrThrow()
+                        }
+                        exportState = com.example.ui.viewmodel.ExportUiState.Success(exported)
+                    },
+                    onShareClick = { shareTriggered = true },
+                    onOpenFileClick = {},
+                    onRetryReset = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("exportar_excel_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("exportar_word_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Relatório salvo no celular!").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Compartilhar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("compartilhar_relatorio_button").assertIsDisplayed().performClick()
+        assertTrue(shareTriggered)
     }
 }

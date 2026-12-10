@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +70,7 @@ import com.example.data.model.FiltroRegistros
 import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.RegistroDiarioResumo
 import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.TurnoLogLimits
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSemanticColors
 
@@ -115,6 +117,7 @@ fun RegistroResumoCard(
     resumo: RegistroDiarioResumo,
     onAbrirClick: () -> Unit,
     onEditarClick: () -> Unit,
+    onExportarClick: () -> Unit = {},
     onExcluirClick: () -> Unit,
     showFullDate: Boolean = true,
     showCreator: Boolean = false,
@@ -253,6 +256,15 @@ fun RegistroResumoCard(
                             onEditarClick()
                         },
                         modifier = Modifier.testTag("registro_editar_${registro.id}"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Exportar") },
+                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onExportarClick()
+                        },
+                        modifier = Modifier.testTag("registro_exportar_${registro.id}"),
                     )
                     DropdownMenuItem(
                         text = {
@@ -562,10 +574,13 @@ fun EditarRegistroBottomSheet(
                 OutlinedTextField(
                     value = outroSetorTexto,
                     onValueChange = {
-                        outroSetorTexto = it
+                        outroSetorTexto = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
                         localError = null
                     },
                     label = { Text("Nome do setor") },
+                    supportingText = {
+                        Text("${outroSetorTexto.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -583,10 +598,17 @@ fun EditarRegistroBottomSheet(
             Button(
                 onClick = {
                     val finalSetor = if (usarOutroSetor) outroSetorTexto.trim() else setorSelecionado
-                    if (finalSetor.length < 2) {
-                        localError = "Informe um setor válido."
+                    val maxLen = if (usarOutroSetor) {
+                        TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH
                     } else {
-                        onSubmit(dataReferencia, turnoSelecionado, finalSetor, usarOutroSetor)
+                        TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH
+                    }
+                    when {
+                        finalSetor.length < TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH ->
+                            localError = "Informe um setor válido."
+                        finalSetor.length > maxLen ->
+                            localError = "O nome do setor deve ter no máximo $maxLen caracteres."
+                        else -> onSubmit(dataReferencia, turnoSelecionado, finalSetor, usarOutroSetor)
                     }
                 },
                 enabled = !isSubmitting,

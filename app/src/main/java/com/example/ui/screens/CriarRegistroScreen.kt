@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.TurnoLogLimits
 import com.example.ui.components.OfflineSyncBanner
 import com.example.ui.components.formatIsoDateToBr
 import com.example.ui.components.isoDateToUtcMillis
@@ -379,14 +380,20 @@ fun CriarRegistroScreen(
                     }
 
                     if (usarOutroSetor) {
+                        val maxSetorLen = if (salvarNovoSetor) {
+                            TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH
+                        } else {
+                            TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH
+                        }
                         OutlinedTextField(
                             value = outroSetorTexto,
                             onValueChange = {
-                                outroSetorTexto = it
+                                outroSetorTexto = it.take(maxSetorLen)
                                 validationError = null
                             },
                             label = { Text("Nome do setor") },
                             placeholder = { Text("Ex.: Paletização, Expedição, Câmara Fria") },
+                            supportingText = { Text("${outroSetorTexto.length}/$maxSetorLen") },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -396,11 +403,21 @@ fun CriarRegistroScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { salvarNovoSetor = !salvarNovoSetor },
+                                .clickable {
+                                    salvarNovoSetor = !salvarNovoSetor
+                                    if (salvarNovoSetor && outroSetorTexto.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+                                        outroSetorTexto = outroSetorTexto.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                                    }
+                                },
                         ) {
                             Checkbox(
                                 checked = salvarNovoSetor,
-                                onCheckedChange = { salvarNovoSetor = it },
+                                onCheckedChange = { checked ->
+                                    salvarNovoSetor = checked
+                                    if (checked && outroSetorTexto.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+                                        outroSetorTexto = outroSetorTexto.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                                    }
+                                },
                             )
                             Text(
                                 text = "Salvar este setor para próximos registros",
@@ -432,17 +449,24 @@ fun CriarRegistroScreen(
                 Button(
                     onClick = {
                         val finalSetor = if (usarOutroSetor) outroSetorTexto.trim() else setorSelecionado
-                        if (finalSetor.length < 2) {
-                            validationError = "Informe um setor válido (mínimo 2 caracteres)."
-                            return@Button
+                        val maxSetorLen = if (usarOutroSetor && salvarNovoSetor) {
+                            TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH
+                        } else {
+                            TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH
                         }
-                        viewModel.criarRegistroDiario(
-                            dataReferencia = dataReferencia,
-                            turno = turnoSelecionado,
-                            setor = finalSetor,
-                            salvarSetorSeNovo = usarOutroSetor && salvarNovoSetor,
-                            onCreated = onRegistroCriado,
-                        )
+                        when {
+                            finalSetor.length < TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH ->
+                                validationError = "Informe um setor válido (mínimo 2 caracteres)."
+                            finalSetor.length > maxSetorLen ->
+                                validationError = "O nome do setor deve ter no máximo $maxSetorLen caracteres."
+                            else -> viewModel.criarRegistroDiario(
+                                dataReferencia = dataReferencia,
+                                turno = turnoSelecionado,
+                                setor = finalSetor,
+                                salvarSetorSeNovo = usarOutroSetor && salvarNovoSetor,
+                                onCreated = onRegistroCriado,
+                            )
+                        }
                     },
                     enabled = !isSubmitting,
                     shape = RoundedCornerShape(14.dp),

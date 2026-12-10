@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
     <string name="firestore_database_id" translatable="false">ai-studio-android-turnolog-83232671-5a5a-4d96-9d57-b3f528b34027</string>
+    <string name="recaptcha_site_key" translatable="false">6Lcdx0MuAAAAAPcB63I66augZ3ioJa1uzKQFaetU</string>
 </resources>

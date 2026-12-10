@@ -85,6 +85,38 @@
           "type": "string",
           "description": "Referência lógica opcional ao produto no catálogo no momento do lançamento."
         },
+        "materiaPrima": {
+          "type": "string",
+          "description": "Código MP / matéria-prima da folha do palete (opcional)."
+        },
+        "numeroPrensa": {
+          "type": "string",
+          "description": "Número da prensa impresso na folha do palete (opcional)."
+        },
+        "numeroOrdem": {
+          "type": "string",
+          "description": "Número da ordem de produção impresso na folha do palete (opcional)."
+        },
+        "dataFabricacao": {
+          "type": "string",
+          "description": "Data de fabricação impressa na folha do palete (opcional)."
+        },
+        "horaCriacao": {
+          "type": "string",
+          "description": "Hora de criação impressa na folha do palete (opcional)."
+        },
+        "paleteMp": {
+          "type": "string",
+          "description": "Identificador PAL. MP da folha do palete (opcional)."
+        },
+        "sscc": {
+          "type": "string",
+          "description": "Código SSCC do palete (opcional)."
+        },
+        "codigoBarras": {
+          "type": "string",
+          "description": "Código completo lido abaixo do código de barras da folha do palete (opcional)."
+        },
         "lancadoEm": {
           "type": "string",
           "format": "date-time",

@@ -108,14 +108,30 @@ private fun newIsoCalendar(): GregorianCalendar {
     }
 }
 
+fun isValidIsoDate(isoDate: String): Boolean = parseIsoDateParts(isoDate) != null
+
 fun parseIsoDateParts(isoDate: String): Triple<Int, Int, Int>? {
-    val parts = isoDate.trim().split("-")
-    if (parts.size != 3) return null
+    val trimmed = isoDate.trim()
+    val parts = trimmed.split("-")
+    if (parts.size != 3 || parts[0].length != 4 || parts[1].length != 2 || parts[2].length != 2) return null
     val y = parts[0].toIntOrNull() ?: return null
     val m = parts[1].toIntOrNull() ?: return null
     val d = parts[2].toIntOrNull() ?: return null
-    if (m !in 1..12 || d !in 1..31) return null
-    return Triple(y, m, d)
+    if (y !in 1900..2999 || m !in 1..12 || d !in 1..31) return null
+    return runCatching {
+        val cal = newIsoCalendar().apply {
+            set(y, m - 1, d, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        if (cal.get(Calendar.YEAR) == y &&
+            cal.get(Calendar.MONTH) + 1 == m &&
+            cal.get(Calendar.DAY_OF_MONTH) == d
+        ) {
+            Triple(y, m, d)
+        } else {
+            null
+        }
+    }.getOrNull()
 }
 
 fun formatCalendarToIso(cal: Calendar): String {
@@ -148,36 +164,40 @@ fun nomeMesCapitalizado(month: Int): String =
 
 fun calcularIsoWeek(isoDate: String): IsoWeekInfo {
     val parts = parseIsoDateParts(isoDate) ?: return IsoWeekInfo(2026, 1, isoDate, isoDate)
-    val cal = newIsoCalendar().apply {
-        set(parts.first, parts.second - 1, parts.third, 12, 0, 0)
-        set(Calendar.MILLISECOND, 0)
-    }
+    return runCatching {
+        val cal = newIsoCalendar().apply {
+            set(parts.first, parts.second - 1, parts.third, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
 
-    val weekNumber = cal.get(Calendar.WEEK_OF_YEAR)
-    val year = cal.get(Calendar.YEAR)
-    val month = cal.get(Calendar.MONTH) + 1
-    val isoYear = when {
-        month == 1 && weekNumber >= 52 -> year - 1
-        month == 12 && weekNumber == 1 -> year + 1
-        else -> year
-    }
+        val weekNumber = cal.get(Calendar.WEEK_OF_YEAR)
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH) + 1
+        val isoYear = when {
+            month == 1 && weekNumber >= 52 -> year - 1
+            month == 12 && weekNumber == 1 -> year + 1
+            else -> year
+        }
 
-    // Rewind to Monday of this ISO week
-    val mondayCal = (cal.clone() as Calendar).apply {
-        val dow = get(Calendar.DAY_OF_WEEK)
-        val daysFromMonday = if (dow == Calendar.SUNDAY) 6 else dow - Calendar.MONDAY
-        add(Calendar.DAY_OF_MONTH, -daysFromMonday)
-    }
-    val sundayCal = (mondayCal.clone() as Calendar).apply {
-        add(Calendar.DAY_OF_MONTH, 6)
-    }
+        // Rewind to Monday of this ISO week
+        val mondayCal = (cal.clone() as Calendar).apply {
+            val dow = get(Calendar.DAY_OF_WEEK)
+            val daysFromMonday = if (dow == Calendar.SUNDAY) 6 else dow - Calendar.MONDAY
+            add(Calendar.DAY_OF_MONTH, -daysFromMonday)
+        }
+        val sundayCal = (mondayCal.clone() as Calendar).apply {
+            add(Calendar.DAY_OF_MONTH, 6)
+        }
 
-    return IsoWeekInfo(
-        isoYear = isoYear,
-        weekNumber = weekNumber,
-        startIso = formatCalendarToIso(mondayCal),
-        endIso = formatCalendarToIso(sundayCal),
-    )
+        IsoWeekInfo(
+            isoYear = isoYear,
+            weekNumber = weekNumber,
+            startIso = formatCalendarToIso(mondayCal),
+            endIso = formatCalendarToIso(sundayCal),
+        )
+    }.getOrElse {
+        IsoWeekInfo(2026, 1, isoDate, isoDate)
+    }
 }
 
 fun deslocarDataPorPeriodo(
@@ -186,17 +206,19 @@ fun deslocarDataPorPeriodo(
     delta: Int,
 ): String {
     val parts = parseIsoDateParts(anchorIso) ?: return anchorIso
-    val cal = newIsoCalendar().apply {
-        set(parts.first, parts.second - 1, parts.third, 12, 0, 0)
-        set(Calendar.MILLISECOND, 0)
-    }
-    when (modo) {
-        PeriodoVisualizacao.DIA -> cal.add(Calendar.DAY_OF_MONTH, delta)
-        PeriodoVisualizacao.SEMANA -> cal.add(Calendar.WEEK_OF_YEAR, delta)
-        PeriodoVisualizacao.MES -> cal.add(Calendar.MONTH, delta)
-        PeriodoVisualizacao.ANO -> cal.add(Calendar.YEAR, delta)
-    }
-    return formatCalendarToIso(cal)
+    return runCatching {
+        val cal = newIsoCalendar().apply {
+            set(parts.first, parts.second - 1, parts.third, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        when (modo) {
+            PeriodoVisualizacao.DIA -> cal.add(Calendar.DAY_OF_MONTH, delta)
+            PeriodoVisualizacao.SEMANA -> cal.add(Calendar.WEEK_OF_YEAR, delta)
+            PeriodoVisualizacao.MES -> cal.add(Calendar.MONTH, delta)
+            PeriodoVisualizacao.ANO -> cal.add(Calendar.YEAR, delta)
+        }
+        formatCalendarToIso(cal)
+    }.getOrDefault(anchorIso)
 }
 
 fun formatarTituloPeriodo(

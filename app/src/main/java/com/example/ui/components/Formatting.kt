@@ -35,11 +35,15 @@ fun utcMillisToIsoDate(utcMillis: Long): String {
 }
 
 fun isoDateToUtcMillis(isoDate: String): Long {
+    val trimmed = isoDate.trim()
+    if (trimmed.length != 10) return System.currentTimeMillis()
     return try {
         val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
+            isLenient = false
         }
-        parser.parse(isoDate)?.time ?: System.currentTimeMillis()
+        val parsed = parser.parse(trimmed) ?: return System.currentTimeMillis()
+        if (parser.format(parsed) == trimmed) parsed.time else System.currentTimeMillis()
     } catch (_: Exception) {
         System.currentTimeMillis()
     }

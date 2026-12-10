@@ -18,12 +18,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -43,8 +49,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Movimentacao
+import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.TipoMovimentacao
+import com.example.data.model.TurnoLogLimits
 import com.example.data.model.filtrarSugestoesProdutos
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
@@ -55,6 +63,7 @@ fun MovimentacaoFormSheet(
     catalogoProdutos: List<ProdutoCatalogo>,
     lotesExistentes: List<String>,
     movimentacaoParaEditar: Movimentacao? = null,
+    scannedDraft: Movimentacao? = null,
     isSubmitting: Boolean,
     serverError: String?,
     onDismiss: () -> Unit,
@@ -65,25 +74,67 @@ fun MovimentacaoFormSheet(
         quantidade: Long,
         paletes: Long,
         produtoId: String,
+        palletDetails: PalletDetails,
     ) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isEditing = movimentacaoParaEditar != null
+    val initialSource = movimentacaoParaEditar ?: scannedDraft
 
-    var sku by remember(movimentacaoParaEditar) {
-        mutableStateOf(movimentacaoParaEditar?.sku.orEmpty())
+    var sku by remember(initialSource) {
+        mutableStateOf(initialSource?.sku.orEmpty())
     }
-    var descricao by remember(movimentacaoParaEditar) {
-        mutableStateOf(movimentacaoParaEditar?.descricao.orEmpty())
+    var descricao by remember(initialSource) {
+        mutableStateOf(initialSource?.descricao.orEmpty())
     }
-    var lote by remember(movimentacaoParaEditar) {
-        mutableStateOf(movimentacaoParaEditar?.lote.orEmpty())
+    var lote by remember(initialSource) {
+        mutableStateOf(initialSource?.lote.orEmpty())
     }
-    var quantidadeText by remember(movimentacaoParaEditar) {
-        mutableStateOf(movimentacaoParaEditar?.quantidade?.toString().orEmpty())
+    var quantidadeText by remember(initialSource) {
+        mutableStateOf(
+            initialSource?.quantidade?.takeIf { it > 0L }?.toString().orEmpty()
+        )
     }
-    var selectedProdutoId by remember(movimentacaoParaEditar) {
-        mutableStateOf(movimentacaoParaEditar?.produtoId.orEmpty())
+    var selectedProdutoId by remember(initialSource) {
+        mutableStateOf(initialSource?.produtoId.orEmpty())
+    }
+
+    var materiaPrima by remember(initialSource) {
+        mutableStateOf(initialSource?.materiaPrima.orEmpty())
+    }
+    var numeroPrensa by remember(initialSource) {
+        mutableStateOf(initialSource?.numeroPrensa.orEmpty())
+    }
+    var numeroOrdem by remember(initialSource) {
+        mutableStateOf(initialSource?.numeroOrdem.orEmpty())
+    }
+    var dataFabricacao by remember(initialSource) {
+        mutableStateOf(initialSource?.dataFabricacao.orEmpty())
+    }
+    var horaCriacao by remember(initialSource) {
+        mutableStateOf(initialSource?.horaCriacao.orEmpty())
+    }
+    var paleteMp by remember(initialSource) {
+        mutableStateOf(initialSource?.paleteMp.orEmpty())
+    }
+    var sscc by remember(initialSource) {
+        mutableStateOf(initialSource?.sscc.orEmpty())
+    }
+    var codigoBarras by remember(initialSource) {
+        mutableStateOf(initialSource?.codigoBarras.orEmpty())
+    }
+
+    val hasExtraSheetDetails = initialSource != null && (
+        initialSource.materiaPrima.isNotBlank() ||
+            initialSource.numeroPrensa.isNotBlank() ||
+            initialSource.dataFabricacao.isNotBlank() ||
+            initialSource.horaCriacao.isNotBlank() ||
+            initialSource.paleteMp.isNotBlank() ||
+            initialSource.sscc.isNotBlank() ||
+            initialSource.codigoBarras.isNotBlank()
+        )
+    var showPalletExtraFields by remember(initialSource) {
+        mutableStateOf(hasExtraSheetDetails || scannedDraft != null)
     }
     var showSkuSuggestions by remember { mutableStateOf(false) }
     var showDescSuggestions by remember { mutableStateOf(false) }
@@ -121,18 +172,22 @@ fun MovimentacaoFormSheet(
                 color = MaterialTheme.colorScheme.onSurface,
             )
 
-            // 1. SKU
+            // 1. SKU / REFERENCIA
             OutlinedTextField(
                 value = sku,
                 onValueChange = { value ->
-                    sku = value.uppercase()
-                    selectedProdutoId = ""
-                    showSkuSuggestions = value.isNotBlank()
+                    val limited = value.uppercase().take(TurnoLogLimits.MAX_SKU_LENGTH)
+                    if (limited != sku) {
+                        sku = limited
+                        selectedProdutoId = ""
+                    }
+                    showSkuSuggestions = limited.isNotBlank()
                     showDescSuggestions = false
                     validationError = null
                 },
-                label = { Text("SKU") },
+                label = { Text("SKU / Referência") },
                 placeholder = { Text("Digite ou selecione o SKU") },
+                supportingText = { Text("${sku.length}/${TurnoLogLimits.MAX_SKU_LENGTH}") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                 modifier = Modifier
@@ -144,8 +199,8 @@ fun MovimentacaoFormSheet(
                 SugestoesCatalogoCard(
                     sugestoes = sugestoesPorSku,
                     onSelecionar = { produto ->
-                        sku = produto.sku
-                        descricao = produto.nomeItem
+                        sku = produto.sku.take(TurnoLogLimits.MAX_SKU_LENGTH)
+                        descricao = produto.nomeItem.take(TurnoLogLimits.MAX_DESCRICAO_LENGTH)
                         selectedProdutoId = produto.id
                         showSkuSuggestions = false
                         showDescSuggestions = false
@@ -158,14 +213,18 @@ fun MovimentacaoFormSheet(
             OutlinedTextField(
                 value = descricao,
                 onValueChange = { value ->
-                    descricao = value
-                    selectedProdutoId = ""
-                    showDescSuggestions = value.isNotBlank()
+                    val limited = value.take(TurnoLogLimits.MAX_DESCRICAO_LENGTH)
+                    if (limited != descricao) {
+                        descricao = limited
+                        selectedProdutoId = ""
+                    }
+                    showDescSuggestions = limited.isNotBlank()
                     showSkuSuggestions = false
                     validationError = null
                 },
                 label = { Text("DESCRIÇÃO") },
                 placeholder = { Text("Digite ou selecione o nome do produto") },
+                supportingText = { Text("${descricao.length}/${TurnoLogLimits.MAX_DESCRICAO_LENGTH}") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier
@@ -177,8 +236,8 @@ fun MovimentacaoFormSheet(
                 SugestoesCatalogoCard(
                     sugestoes = sugestoesPorDescricao,
                     onSelecionar = { produto ->
-                        sku = produto.sku
-                        descricao = produto.nomeItem
+                        sku = produto.sku.take(TurnoLogLimits.MAX_SKU_LENGTH)
+                        descricao = produto.nomeItem.take(TurnoLogLimits.MAX_DESCRICAO_LENGTH)
                         selectedProdutoId = produto.id
                         showDescSuggestions = false
                         showSkuSuggestions = false
@@ -191,13 +250,14 @@ fun MovimentacaoFormSheet(
             OutlinedTextField(
                 value = lote,
                 onValueChange = { value ->
-                    lote = value.uppercase()
+                    lote = value.uppercase().take(TurnoLogLimits.MAX_LOTE_LENGTH)
                     showSkuSuggestions = false
                     showDescSuggestions = false
                     validationError = null
                 },
                 label = { Text("LOTE (OPCIONAL)") },
                 placeholder = { Text("Opcional — digite se o item tiver lote") },
+                supportingText = { Text("${lote.length}/${TurnoLogLimits.MAX_LOTE_LENGTH}") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                 modifier = Modifier
@@ -214,7 +274,7 @@ fun MovimentacaoFormSheet(
                         FilterChip(
                             selected = lote.equals(existingLot, ignoreCase = true),
                             onClick = {
-                                lote = existingLot
+                                lote = existingLot.take(TurnoLogLimits.MAX_LOTE_LENGTH)
                                 validationError = null
                             },
                             label = {
@@ -234,17 +294,185 @@ fun MovimentacaoFormSheet(
             OutlinedTextField(
                 value = quantidadeText,
                 onValueChange = { input ->
-                    quantidadeText = input.filter { it.isDigit() }
+                    quantidadeText = input.filter { it.isDigit() }.take(9)
                     validationError = null
                 },
                 label = { Text("QUANTIDADE REGISTRADA") },
                 placeholder = { Text("Informe a quantidade") },
+                supportingText = { Text("Máx.: 10.000.000") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("input_quantidade"),
             )
+
+            // 5. Nº DE ORDEM (OPCIONAL)
+            OutlinedTextField(
+                value = numeroOrdem,
+                onValueChange = { value ->
+                    numeroOrdem = value.take(TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH)
+                    validationError = null
+                },
+                label = { Text("Nº DE ORDEM (OPCIONAL)") },
+                placeholder = { Text("Opcional — ex.: 18") },
+                supportingText = { Text("${numeroOrdem.length}/${TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH}") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("input_numero_ordem"),
+            )
+
+            // 6. DADOS COMPLETOS DA FOLHA DE PALETE (EXPANSÍVEL)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showPalletExtraFields = !showPalletExtraFields }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("toggle_dados_palete_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.QrCode2,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Dados da folha do palete (opcional)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showPalletExtraFields) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = if (showPalletExtraFields) "Ocultar dados do palete" else "Mostrar dados do palete",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showPalletExtraFields) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                            OutlinedTextField(
+                                value = materiaPrima,
+                                onValueChange = {
+                                    materiaPrima = it.uppercase().take(TurnoLogLimits.MAX_MATERIA_PRIMA_LENGTH)
+                                },
+                                label = { Text("MP (Matéria-prima)") },
+                                placeholder = { Text("Ex.: LI607221") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("input_materia_prima"),
+                            )
+
+                            OutlinedTextField(
+                                value = numeroPrensa,
+                                onValueChange = {
+                                    numeroPrensa = it.take(TurnoLogLimits.MAX_NUMERO_PRENSA_LENGTH)
+                                },
+                                label = { Text("Nº Prensa") },
+                                placeholder = { Text("Ex.: 01") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("input_numero_prensa"),
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = dataFabricacao,
+                                    onValueChange = {
+                                        dataFabricacao = it.take(TurnoLogLimits.MAX_DATA_FABRICACAO_LENGTH)
+                                    },
+                                    label = { Text("Data Fabricação") },
+                                    placeholder = { Text("Ex.: 29.09.2026") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("input_data_fabricacao"),
+                                )
+                                OutlinedTextField(
+                                    value = horaCriacao,
+                                    onValueChange = {
+                                        horaCriacao = it.take(TurnoLogLimits.MAX_HORA_CRIACAO_LENGTH)
+                                    },
+                                    label = { Text("Hora Criação") },
+                                    placeholder = { Text("Ex.: 18:38:10") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("input_hora_criacao"),
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = paleteMp,
+                                onValueChange = {
+                                    paleteMp = it.uppercase().take(TurnoLogLimits.MAX_PALETE_MP_LENGTH)
+                                },
+                                label = { Text("PAL. MP") },
+                                placeholder = { Text("Ex.: 2603380-2642546-003") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("input_palete_mp"),
+                            )
+
+                            OutlinedTextField(
+                                value = sscc,
+                                onValueChange = {
+                                    sscc = it.take(TurnoLogLimits.MAX_SSCC_LENGTH)
+                                },
+                                label = { Text("SSCC") },
+                                placeholder = { Text("Ex.: 378989431633758378") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("input_sscc"),
+                            )
+
+                            OutlinedTextField(
+                                value = codigoBarras,
+                                onValueChange = {
+                                    codigoBarras = it.take(TurnoLogLimits.MAX_CODIGO_BARRAS_LENGTH)
+                                },
+                                label = { Text("Código de Barras") },
+                                placeholder = { Text("Ex.: (00)378989431633758378") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("input_codigo_barras"),
+                            )
+                        }
+                    }
+                }
+            }
 
             val displayError = validationError ?: serverError
             if (displayError != null) {
@@ -271,12 +499,35 @@ fun MovimentacaoFormSheet(
                     val trimmedDesc = descricao.trim()
                     val trimmedLote = lote.trim()
                     val qtd = quantidadeText.toLongOrNull()
-                    val paletes = movimentacaoParaEditar?.numeroPaletes?.takeIf { it > 0L } ?: 1L
+                    val paletes = movimentacaoParaEditar?.numeroPaletes
+                        ?.coerceIn(TurnoLogLimits.MIN_PALETES, TurnoLogLimits.MAX_PALETES)
+                        ?.takeIf { it > 0L } ?: 1L
+                    val palletDetails = PalletDetails(
+                        materiaPrima = materiaPrima,
+                        numeroPrensa = numeroPrensa,
+                        numeroOrdem = numeroOrdem,
+                        dataFabricacao = dataFabricacao,
+                        horaCriacao = horaCriacao,
+                        paleteMp = paleteMp,
+                        sscc = sscc,
+                        codigoBarras = codigoBarras,
+                    ).normalized()
 
                     when {
                         trimmedSku.isBlank() -> validationError = "Informe o SKU do material."
+                        trimmedSku.length > TurnoLogLimits.MAX_SKU_LENGTH ->
+                            validationError = "O SKU deve ter no máximo ${TurnoLogLimits.MAX_SKU_LENGTH} caracteres."
                         trimmedDesc.isBlank() -> validationError = "Informe a descrição do material."
-                        qtd == null || qtd <= 0L -> validationError = "A quantidade deve ser maior que zero."
+                        trimmedDesc.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH ->
+                            validationError = "A descrição deve ter no máximo ${TurnoLogLimits.MAX_DESCRICAO_LENGTH} caracteres."
+                        trimmedLote.length > TurnoLogLimits.MAX_LOTE_LENGTH ->
+                            validationError = "O lote deve ter no máximo ${TurnoLogLimits.MAX_LOTE_LENGTH} caracteres."
+                        qtd == null || qtd < TurnoLogLimits.MIN_QUANTIDADE ->
+                            validationError = "A quantidade deve ser maior que zero."
+                        qtd > TurnoLogLimits.MAX_QUANTIDADE ->
+                            validationError = "A quantidade máxima permitida é 10.000.000."
+                        numeroOrdem.trim().length > TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH ->
+                            validationError = "O Nº de ordem deve ter no máximo ${TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH} caracteres."
                         else -> onSubmit(
                             trimmedSku,
                             trimmedDesc,
@@ -284,6 +535,7 @@ fun MovimentacaoFormSheet(
                             qtd,
                             paletes,
                             selectedProdutoId,
+                            palletDetails,
                         )
                     }
                 },

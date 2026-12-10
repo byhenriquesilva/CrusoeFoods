@@ -75,6 +75,14 @@ service cloud.firestore {
              data.numeroPaletes >= 0 &&
              data.numeroPaletes <= 100000 &&
              (!('produtoId' in data) || (data.produtoId is string && data.produtoId.size() <= 128)) &&
+             (!('materiaPrima' in data) || (data.materiaPrima is string && data.materiaPrima.size() <= 64)) &&
+             (!('numeroPrensa' in data) || (data.numeroPrensa is string && data.numeroPrensa.size() <= 32)) &&
+             (!('numeroOrdem' in data) || (data.numeroOrdem is string && data.numeroOrdem.size() <= 32)) &&
+             (!('dataFabricacao' in data) || (data.dataFabricacao is string && data.dataFabricacao.size() <= 32)) &&
+             (!('horaCriacao' in data) || (data.horaCriacao is string && data.horaCriacao.size() <= 32)) &&
+             (!('paleteMp' in data) || (data.paleteMp is string && data.paleteMp.size() <= 64)) &&
+             (!('sscc' in data) || (data.sscc is string && data.sscc.size() <= 64)) &&
+             (!('codigoBarras' in data) || (data.codigoBarras is string && data.codigoBarras.size() <= 96)) &&
              data.lancadoEm is timestamp &&
              data.lancadoEm <= request.time;
     }
@@ -160,7 +168,12 @@ service cloud.firestore {
                          isValidId(registroId) &&
                          isValidId(movimentacaoId) &&
                          incoming().keys().hasAll(['userId', 'registroDiarioId', 'tipo', 'sku', 'descricao', 'lote', 'quantidade', 'numeroPaletes', 'lancadoEm']) &&
-                         incoming().keys().hasOnly(['userId', 'registroDiarioId', 'tipo', 'sku', 'descricao', 'lote', 'quantidade', 'numeroPaletes', 'produtoId', 'lancadoEm']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'registroDiarioId', 'tipo', 'sku', 'descricao', 'lote',
+                           'quantidade', 'numeroPaletes', 'produtoId',
+                           'materiaPrima', 'numeroPrensa', 'numeroOrdem', 'dataFabricacao',
+                           'horaCriacao', 'paleteMp', 'sscc', 'codigoBarras', 'lancadoEm'
+                         ]) &&
                          isValidMovimentacao(incoming(), userId, registroId) &&
                          exists(/databases/$(database)/documents/users/$(userId)/registros_diarios/$(registroId));
 
@@ -172,7 +185,11 @@ service cloud.firestore {
                          incoming().registroDiarioId == existing().registroDiarioId &&
                          incoming().tipo == existing().tipo &&
                          incoming().lancadoEm == existing().lancadoEm &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'descricao', 'lote', 'quantidade', 'numeroPaletes', 'produtoId']);
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'sku', 'descricao', 'lote', 'quantidade', 'numeroPaletes', 'produtoId',
+                           'materiaPrima', 'numeroPrensa', 'numeroOrdem', 'dataFabricacao',
+                           'horaCriacao', 'paleteMp', 'sscc', 'codigoBarras'
+                         ]);
 
         allow delete: if (isOwner(userId) || isAdmin()) && isValidId(registroId) && isValidId(movimentacaoId);
       }

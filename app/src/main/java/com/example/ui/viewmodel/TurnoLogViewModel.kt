@@ -1,14 +1,20 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import android.graphics.Bitmap
+import com.example.data.export.ExportFormat
+import com.example.data.export.ExportedReportFile
+import com.example.data.export.ReportExporter
 import com.example.data.model.ContaConectada
 import com.example.data.model.ContaConectadaResumo
 import com.example.data.model.DeletedRegistroSnapshot
 import com.example.data.model.FiltroRegistros
 import com.example.data.model.Movimentacao
+import com.example.data.model.PalletDetails
 import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroDiario
@@ -17,12 +23,16 @@ import com.example.data.model.SetorCadastrado
 import com.example.data.model.SkuAgrupado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.TurnoLogLimits
 import com.example.BuildConfig
 import com.example.data.model.agruparMovimentacoesPorSkuELote
 import com.example.data.model.construirResumoContasConectadas
 import com.example.data.model.deslocarDataPorPeriodo
+import com.example.data.model.encontrarMovimentacaoDuplicadaPorChavePalete
 import com.example.data.repository.BackupRestoreSummary
 import com.example.data.repository.TurnoLogRepository
+import com.example.data.scanner.FirebasePalletSheetAnalyzer
+import com.example.data.scanner.PalletSheetAnalyzer
 import com.example.data.update.ApkDownloader
 import com.example.data.update.DefaultGitHubReleaseFetcher
 import com.example.data.update.GitHubReleaseFetcher
@@ -55,6 +65,13 @@ sealed interface UiState<out T> {
     data class Error(val message: String) : UiState<Nothing>
 }
 
+sealed interface ExportUiState {
+    data object Idle : ExportUiState
+    data object Exporting : ExportUiState
+    data class Success(val exportedFile: ExportedReportFile) : ExportUiState
+    data class Error(val message: String) : ExportUiState
+}
+
 data class RegistroDetalheData(
     val registro: RegistroDiario,
     val saidas: List<Movimentacao>,
@@ -72,6 +89,7 @@ class TurnoLogViewModel(
     private val currentAppVersion: String = BuildConfig.VERSION_NAME,
     private val gitHubReleaseFetcher: GitHubReleaseFetcher = DefaultGitHubReleaseFetcher,
     private val apkDownloader: ApkDownloader? = null,
+    private val palletSheetAnalyzer: PalletSheetAnalyzer = FirebasePalletSheetAnalyzer,
 ) : ViewModel() {
 
     val isAdmin: Boolean = TurnoLogDefaults.isAdminEmail(currentUserEmail)
@@ -241,6 +259,15 @@ class TurnoLogViewModel(
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting.asStateFlow()
 
+    private val _isScanningPallet = MutableStateFlow(false)
+    val isScanningPallet: StateFlow<Boolean> = _isScanningPallet.asStateFlow()
+
+    private val _scanError = MutableStateFlow<String?>(null)
+    val scanError: StateFlow<String?> = _scanError.asStateFlow()
+
+    private val _exportState = MutableStateFlow<ExportUiState>(ExportUiState.Idle)
+    val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
+
     val isOnline: StateFlow<Boolean> = isOnlineFlow
         .distinctUntilChanged()
         .stateIn(
@@ -310,12 +337,19 @@ class TurnoLogViewModel(
                         val remoteSlug = parseGitHubRepoSlug(config.githubRepo).orEmpty()
                         val previousSlug = _updateState.value.repoSlug
                         if (remoteSlug != previousSlug) {
+                            apkDownloadJob?.cancel()
+                            apkDownloadJob = null
                             prefs?.edit()?.putString(githubRepoPrefKey, remoteSlug)?.apply()
+                            prefs?.edit()?.remove(dismissedUpdateTagPrefKey)?.apply()
+                            _pendingApkInstall.value = null
+                            _showUpdatePromptDialog.value = false
                             _updateState.update {
                                 it.copy(
                                     repoSlug = remoteSlug,
-                                    latestRelease = if (remoteSlug.isBlank()) null else it.latestRelease,
+                                    latestRelease = null,
                                     errorMessage = null,
+                                    lastCheckedAtMillis = null,
+                                    downloadState = UpdateDownloadState.Idle,
                                 )
                             }
                             if (remoteSlug.isNotBlank() && isOnline.value) {
@@ -444,12 +478,21 @@ class TurnoLogViewModel(
         onCreated: (String) -> Unit,
     ) {
         if (_isSubmitting.value) return
+        val trimmedSetor = setor.trim()
+        if (trimmedSetor.isBlank() || trimmedSetor.length > TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH) {
+            _actionError.value = "O setor deve ter entre 1 e ${TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH} caracteres."
+            return
+        }
+        if (salvarSetorSeNovo && trimmedSetor.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+            _actionError.value =
+                "Para salvar na lista de setores, o nome deve ter no máximo ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
+            return
+        }
         viewModelScope.launch {
             _isSubmitting.value = true
             _actionError.value = null
             try {
-                val trimmedSetor = setor.trim()
-                if (salvarSetorSeNovo && trimmedSetor.length >= 2) {
+                if (salvarSetorSeNovo && trimmedSetor.length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
                     val alreadyExists = todosSetoresDisponiveis.value.any {
                         it.trim().equals(trimmedSetor, ignoreCase = true)
                     }
@@ -483,12 +526,21 @@ class TurnoLogViewModel(
         onSuccess: () -> Unit,
     ) {
         if (_isSubmitting.value) return
+        val trimmedSetor = setor.trim()
+        if (trimmedSetor.isBlank() || trimmedSetor.length > TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH) {
+            _actionError.value = "O setor deve ter entre 1 e ${TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH} caracteres."
+            return
+        }
+        if (salvarSetorSeNovo && trimmedSetor.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+            _actionError.value =
+                "Para salvar na lista de setores, o nome deve ter no máximo ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
+            return
+        }
         viewModelScope.launch {
             _isSubmitting.value = true
             _actionError.value = null
             try {
-                val trimmedSetor = setor.trim()
-                if (salvarSetorSeNovo && trimmedSetor.length >= 2) {
+                if (salvarSetorSeNovo && trimmedSetor.length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
                     val alreadyExists = todosSetoresDisponiveis.value.any {
                         it.trim().equals(trimmedSetor, ignoreCase = true)
                     }
@@ -561,6 +613,84 @@ class TurnoLogViewModel(
         }
     }
 
+    fun clearScanError() {
+        _scanError.value = null
+    }
+
+    fun escanearESalvarFolhaPalete(
+        registroDiarioId: String,
+        tipo: TipoMovimentacao,
+        bitmap: Bitmap,
+        ownerUserId: String = currentUserId,
+        movimentacoesExistentes: List<Movimentacao>? = null,
+        onAutoSaved: (sku: String, quantidade: Long) -> Unit,
+        onNeedsReview: (Movimentacao) -> Unit,
+    ) {
+        if (_isScanningPallet.value || _isSubmitting.value) return
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
+        _isScanningPallet.value = true
+        _scanError.value = null
+        _actionError.value = null
+        viewModelScope.launch {
+            try {
+                val scanResult = palletSheetAnalyzer.analyzePalletSheet(bitmap)
+                scanResult.onFailure { err ->
+                    _scanError.value = err.localizedMessage ?: "Não foi possível ler os dados da folha."
+                }.onSuccess { scanned ->
+                    val matchedProduto = produtosCatalogo.value.firstOrNull {
+                        it.sku.trim().equals(scanned.referencia, ignoreCase = true)
+                    }
+                    val resolvedDesc = scanned.descricao.ifBlank {
+                        matchedProduto?.nomeItem.orEmpty()
+                    }
+                    val existentes = movimentacoesExistentes
+                        ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
+                            .getOrDefault(emptyList())
+                    val duplicada = encontrarMovimentacaoDuplicadaPorChavePalete(
+                        existentes = existentes,
+                        descricao = resolvedDesc,
+                        lote = scanned.lote,
+                        numeroOrdem = scanned.palletDetails.numeroOrdem,
+                    )
+                    if (duplicada != null) {
+                        _scanError.value = DUPLICATE_PALLET_MESSAGE
+                        return@onSuccess
+                    }
+
+                    val canAutoSave = scanned.referencia.isNotBlank() &&
+                        resolvedDesc.isNotBlank() &&
+                        scanned.quantidade in TurnoLogLimits.MIN_QUANTIDADE..TurnoLogLimits.MAX_QUANTIDADE
+
+                    if (canAutoSave) {
+                        val saveResult = repository.adicionarMovimentacao(
+                            registroDiarioId = registroDiarioId,
+                            tipo = tipo,
+                            sku = scanned.referencia,
+                            descricao = resolvedDesc,
+                            lote = scanned.lote,
+                            quantidade = scanned.quantidade,
+                            numeroPaletes = 1L,
+                            produtoId = matchedProduto?.id.orEmpty(),
+                            palletDetails = scanned.palletDetails,
+                            ownerUserId = resolvedOwner,
+                        )
+                        saveResult.onSuccess {
+                            onAutoSaved(scanned.referencia, scanned.quantidade)
+                        }.onFailure { err ->
+                            _actionError.value = err.localizedMessage ?: "Não foi possível salvar a folha escaneada."
+                            onNeedsReview(scanned.toDraftMovimentacao(tipo, matchedProduto))
+                        }
+                    } else {
+                        _actionError.value = "Confira ou complete os campos que não puderam ser lidos automaticamente."
+                        onNeedsReview(scanned.toDraftMovimentacao(tipo, matchedProduto))
+                    }
+                }
+            } finally {
+                _isScanningPallet.value = false
+            }
+        }
+    }
+
     fun adicionarMovimentacao(
         registroDiarioId: String,
         tipo: TipoMovimentacao,
@@ -570,14 +700,33 @@ class TurnoLogViewModel(
         quantidade: Long,
         numeroPaletes: Long,
         produtoId: String = "",
+        palletDetails: PalletDetails = PalletDetails(),
         ownerUserId: String = currentUserId,
+        checkDuplicatePallet: Boolean = false,
+        movimentacoesExistentes: List<Movimentacao>? = null,
         onSuccess: () -> Unit,
     ) {
         if (_isSubmitting.value) return
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
         viewModelScope.launch {
             _isSubmitting.value = true
             _actionError.value = null
             try {
+                if (checkDuplicatePallet) {
+                    val existentes = movimentacoesExistentes
+                        ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
+                            .getOrDefault(emptyList())
+                    val duplicada = encontrarMovimentacaoDuplicadaPorChavePalete(
+                        existentes = existentes,
+                        descricao = descricao,
+                        lote = lote,
+                        numeroOrdem = palletDetails.numeroOrdem,
+                    )
+                    if (duplicada != null) {
+                        _actionError.value = DUPLICATE_PALLET_MESSAGE
+                        return@launch
+                    }
+                }
                 val result = repository.adicionarMovimentacao(
                     registroDiarioId = registroDiarioId,
                     tipo = tipo,
@@ -587,12 +736,50 @@ class TurnoLogViewModel(
                     quantidade = quantidade,
                     numeroPaletes = numeroPaletes,
                     produtoId = produtoId,
-                    ownerUserId = ownerUserId.ifBlank { currentUserId },
+                    palletDetails = palletDetails,
+                    ownerUserId = resolvedOwner,
                 )
                 result.onSuccess {
                     onSuccess()
                 }.onFailure { err ->
                     _actionError.value = err.localizedMessage ?: "Não foi possível salvar o lançamento."
+                }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun duplicarMovimentacao(
+        registroDiarioId: String,
+        movimentacao: Movimentacao,
+        ownerUserId: String = currentUserId,
+        onSuccess: (String) -> Unit = {},
+    ) {
+        if (_isSubmitting.value) return
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                val result = repository.adicionarMovimentacao(
+                    registroDiarioId = registroDiarioId,
+                    tipo = TipoMovimentacao.fromCode(movimentacao.tipo),
+                    sku = movimentacao.sku,
+                    descricao = movimentacao.descricao,
+                    lote = movimentacao.lote,
+                    quantidade = movimentacao.quantidade,
+                    numeroPaletes = movimentacao.numeroPaletes.coerceIn(
+                        TurnoLogLimits.MIN_PALETES,
+                        TurnoLogLimits.MAX_PALETES,
+                    ),
+                    produtoId = movimentacao.produtoId,
+                    palletDetails = movimentacao.palletDetails,
+                    ownerUserId = ownerUserId.ifBlank { currentUserId },
+                )
+                result.onSuccess { newMovId ->
+                    onSuccess(newMovId)
+                }.onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Não foi possível duplicar o item."
                 }
             } finally {
                 _isSubmitting.value = false
@@ -609,6 +796,7 @@ class TurnoLogViewModel(
         quantidade: Long,
         numeroPaletes: Long,
         produtoId: String = "",
+        palletDetails: PalletDetails = PalletDetails(),
         ownerUserId: String = currentUserId,
         onSuccess: () -> Unit,
     ) {
@@ -626,6 +814,7 @@ class TurnoLogViewModel(
                     quantidade = quantidade,
                     numeroPaletes = numeroPaletes,
                     produtoId = produtoId,
+                    palletDetails = palletDetails,
                     ownerUserId = ownerUserId.ifBlank { currentUserId },
                 )
                 result.onSuccess {
@@ -665,6 +854,14 @@ class TurnoLogViewModel(
             _actionError.value = "Informe o SKU e o Nome do Item."
             return
         }
+        if (trimmedSku.length > TurnoLogLimits.MAX_SKU_LENGTH) {
+            _actionError.value = "O SKU deve ter no máximo ${TurnoLogLimits.MAX_SKU_LENGTH} caracteres."
+            return
+        }
+        if (trimmedNome.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH) {
+            _actionError.value = "O Nome do Item deve ter no máximo ${TurnoLogLimits.MAX_DESCRICAO_LENGTH} caracteres."
+            return
+        }
         if (produtosCatalogo.value.any { it.sku.trim().equals(trimmedSku, ignoreCase = true) }) {
             _actionError.value = "Já existe um produto cadastrado com o SKU $trimmedSku."
             return
@@ -691,10 +888,22 @@ class TurnoLogViewModel(
         onSuccess: () -> Unit,
     ) {
         if (_isSubmitting.value) return
+        if (produto.id.isBlank()) {
+            _actionError.value = "ID do produto inválido para edição."
+            return
+        }
         val trimmedSku = novoSku.trim()
         val trimmedNome = novoNomeItem.trim()
         if (trimmedSku.isBlank() || trimmedNome.isBlank()) {
             _actionError.value = "Informe o SKU e o Nome do Item."
+            return
+        }
+        if (trimmedSku.length > TurnoLogLimits.MAX_SKU_LENGTH) {
+            _actionError.value = "O SKU deve ter no máximo ${TurnoLogLimits.MAX_SKU_LENGTH} caracteres."
+            return
+        }
+        if (trimmedNome.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH) {
+            _actionError.value = "O Nome do Item deve ter no máximo ${TurnoLogLimits.MAX_DESCRICAO_LENGTH} caracteres."
             return
         }
         if (produtosCatalogo.value.any {
@@ -731,8 +940,12 @@ class TurnoLogViewModel(
 
     fun cadastrarSetor(nome: String, onSuccess: () -> Unit = {}) {
         val trimmed = nome.trim()
-        if (trimmed.length < 2) {
-            _actionError.value = "Informe pelo menos 2 caracteres para o setor."
+        if (trimmed.length < TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
+            _actionError.value = "Informe pelo menos ${TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH} caracteres para o setor."
+            return
+        }
+        if (trimmed.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+            _actionError.value = "O setor deve ter no máximo ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
             return
         }
         val exists = todosSetoresDisponiveis.value.any { it.trim().equals(trimmed, ignoreCase = true) }
@@ -850,6 +1063,10 @@ class TurnoLogViewModel(
             _actionError.value = null
             repository.salvarGithubRepoAtualizacao(slug)
                 .onSuccess { savedSlug ->
+                    apkDownloadJob?.cancel()
+                    apkDownloadJob = null
+                    _pendingApkInstall.value = null
+                    _showUpdatePromptDialog.value = false
                     prefs?.edit()?.putString(githubRepoPrefKey, savedSlug)?.apply()
                     prefs?.edit()?.remove(dismissedUpdateTagPrefKey)?.apply()
                     _updateState.update {
@@ -858,6 +1075,7 @@ class TurnoLogViewModel(
                             latestRelease = null,
                             errorMessage = null,
                             lastCheckedAtMillis = null,
+                            downloadState = UpdateDownloadState.Idle,
                         )
                     }
                     if (savedSlug.isNotBlank()) {
@@ -1001,6 +1219,55 @@ class TurnoLogViewModel(
         _actionError.value = null
     }
 
+    fun clearExportState() {
+        _exportState.value = ExportUiState.Idle
+    }
+
+    fun exportarRelatorioRegistroDiario(
+        context: Context,
+        registro: RegistroDiario,
+        format: ExportFormat,
+        movimentacoesCarregadas: List<Movimentacao>? = null,
+    ) {
+        if (_exportState.value is ExportUiState.Exporting) return
+        val resolvedOwner = registro.userId.ifBlank { currentUserId }
+        _exportState.value = ExportUiState.Exporting
+        viewModelScope.launch {
+            try {
+                val movsResult = if (movimentacoesCarregadas != null) {
+                    Result.success(movimentacoesCarregadas)
+                } else {
+                    repository.getMovimentacoes(registro.id, ownerUserId = resolvedOwner)
+                }
+                val movs = movsResult.getOrElse { err ->
+                    _exportState.value = ExportUiState.Error(
+                        err.localizedMessage ?: "Não foi possível carregar os movimentos do dia."
+                    )
+                    return@launch
+                }
+                val exportResult = ReportExporter.exportRegistroReportToDevice(
+                    context = context,
+                    registro = registro,
+                    movimentacoes = movs,
+                    format = format,
+                )
+                exportResult.onSuccess { exported ->
+                    _exportState.value = ExportUiState.Success(exported)
+                }.onFailure { err ->
+                    _exportState.value = ExportUiState.Error(
+                        err.localizedMessage ?: "Não foi possível gerar o arquivo de relatório."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _exportState.value = ExportUiState.Error(
+                    e.localizedMessage ?: "Erro ao exportar relatório."
+                )
+            }
+        }
+    }
+
     private fun unwrapFirestoreError(error: Throwable): Throwable {
         val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
@@ -1012,5 +1279,7 @@ class TurnoLogViewModel(
     private companion object {
         const val TAG = "TurnoLogVM"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        const val DUPLICATE_PALLET_MESSAGE =
+            "Este produto já está registrado neste registro (descrição, lote e nº de ordem iguais)."
     }
 }

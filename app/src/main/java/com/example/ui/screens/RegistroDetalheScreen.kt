@@ -26,11 +26,13 @@ import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,11 +62,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +77,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.export.ReportExporter
 import com.example.data.model.Movimentacao
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
@@ -82,8 +87,11 @@ import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.normalizarTextoBusca
 import com.example.ui.components.EditarRegistroBottomSheet
 import com.example.ui.components.ExcluirRegistroConfirmDialog
+import com.example.ui.components.ExportarRelatorioDialog
+import com.example.ui.components.MovimentacaoDetalheDialog
 import com.example.ui.components.MovimentacaoFormSheet
 import com.example.ui.components.OfflineSyncBanner
+import com.example.ui.components.PalletScannerDialog
 import com.example.ui.components.SkuAgrupadoCard
 import com.example.ui.components.formatCount
 import com.example.ui.components.formatIsoDateToBr
@@ -91,6 +99,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.viewmodel.TurnoLogViewModel
 import com.example.ui.viewmodel.UiState
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,12 +117,17 @@ fun RegistroDetalheScreen(
     val catalogoProdutos by viewModel.produtosCatalogo.collectAsStateWithLifecycle()
     val setoresDisponiveis by viewModel.todosSetoresDisponiveis.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
+    val isScanningPallet by viewModel.isScanningPallet.collectAsStateWithLifecycle()
+    val scanError by viewModel.scanError.collectAsStateWithLifecycle()
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(syncCompletedEvent) {
         if (syncCompletedEvent > 0L) {
@@ -124,11 +138,38 @@ fun RegistroDetalheScreen(
     var selectedTab by rememberSaveable(registroId) { mutableStateOf(TipoMovimentacao.SAIDA) }
     var searchQuery by rememberSaveable(registroId) { mutableStateOf("") }
     var showFormSheet by remember { mutableStateOf(false) }
+    var scannedDraftParaRevisar by remember { mutableStateOf<Movimentacao?>(null) }
+    var showScannerDialog by remember { mutableStateOf(false) }
+    var movimentacaoParaVisualizar by remember { mutableStateOf<Movimentacao?>(null) }
     var movimentacaoParaEditar by remember { mutableStateOf<Movimentacao?>(null) }
     var movimentacaoParaExcluir by remember { mutableStateOf<Movimentacao?>(null) }
     var showRegistroMenu by remember { mutableStateOf(false) }
     var showEditarRegistroSheet by remember { mutableStateOf(false) }
+    var showExportarDialog by remember { mutableStateOf(false) }
     var showExcluirRegistroDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(
+        actionError,
+        showFormSheet,
+        scannedDraftParaRevisar,
+        movimentacaoParaVisualizar,
+        movimentacaoParaEditar,
+        showEditarRegistroSheet,
+        showScannerDialog,
+    ) {
+        val err = actionError
+        if (err != null &&
+            !showFormSheet &&
+            scannedDraftParaRevisar == null &&
+            movimentacaoParaVisualizar == null &&
+            movimentacaoParaEditar == null &&
+            !showEditarRegistroSheet &&
+            !showScannerDialog
+        ) {
+            snackbarHostState.showSnackbar(err)
+            viewModel.clearActionError()
+        }
+    }
 
     val semantic = LocalSemanticColors.current
     val activeAccent = if (selectedTab == TipoMovimentacao.SAIDA) {
@@ -197,6 +238,20 @@ fun RegistroDetalheScreen(
                 },
                 actions = {
                     if (detalheState is UiState.Success && (detalheState as UiState.Success).data != null) {
+                        IconButton(
+                            onClick = {
+                                viewModel.clearScanError()
+                                viewModel.clearActionError()
+                                showScannerDialog = true
+                            },
+                            modifier = Modifier.testTag("escanear_folha_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DocumentScanner,
+                                contentDescription = "Escanear folha de palete",
+                                tint = activeAccent,
+                            )
+                        }
                         Box {
                             IconButton(
                                 onClick = { showRegistroMenu = true },
@@ -219,6 +274,16 @@ fun RegistroDetalheScreen(
                                         viewModel.clearActionError()
                                         showEditarRegistroSheet = true
                                     },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Exportar") },
+                                    leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                                    onClick = {
+                                        showRegistroMenu = false
+                                        viewModel.clearExportState()
+                                        showExportarDialog = true
+                                    },
+                                    modifier = Modifier.testTag("detalhe_registro_exportar"),
                                 )
                                 DropdownMenuItem(
                                     text = {
@@ -397,6 +462,44 @@ fun RegistroDetalheScreen(
                                 )
                             }
 
+                            if (showExportarDialog) {
+                                ExportarRelatorioDialog(
+                                    resumo = resumoAtual,
+                                    exportState = exportState,
+                                    onSelectFormat = { format ->
+                                        viewModel.exportarRelatorioRegistroDiario(
+                                            context = context,
+                                            registro = data.registro,
+                                            format = format,
+                                            movimentacoesCarregadas = data.saidas + data.retornos,
+                                        )
+                                    },
+                                    onShareClick = { exported ->
+                                        runCatching {
+                                            context.startActivity(ReportExporter.buildShareIntent(context, exported))
+                                        }.onFailure {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Nenhum aplicativo disponível para compartilhar.")
+                                            }
+                                        }
+                                    },
+                                    onOpenFileClick = { exported ->
+                                        runCatching {
+                                            context.startActivity(ReportExporter.buildViewIntent(context, exported))
+                                        }.onFailure {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Nenhum aplicativo instalado para abrir arquivos .${exported.format.extension}.")
+                                            }
+                                        }
+                                    },
+                                    onRetryReset = { viewModel.clearExportState() },
+                                    onDismiss = {
+                                        viewModel.clearExportState()
+                                        showExportarDialog = false
+                                    },
+                                )
+                            }
+
                             val skusAtivos = if (selectedTab == TipoMovimentacao.SAIDA) {
                                 data.skusSaida
                             } else {
@@ -411,22 +514,67 @@ fun RegistroDetalheScreen(
                                     .distinct()
                             }
 
-                            if (showFormSheet || movimentacaoParaEditar != null) {
+                            if (showScannerDialog) {
+                                PalletScannerDialog(
+                                    selectedTab = selectedTab,
+                                    onSelectTab = { selectedTab = it },
+                                    isScanning = isScanningPallet,
+                                    scanError = scanError,
+                                    onClearError = { viewModel.clearScanError() },
+                                    onBitmapCaptured = { bitmap ->
+                                        viewModel.escanearESalvarFolhaPalete(
+                                            registroDiarioId = registroId,
+                                            tipo = selectedTab,
+                                            bitmap = bitmap,
+                                            ownerUserId = activeOwnerUid,
+                                            movimentacoesExistentes = data.saidas + data.retornos,
+                                            onAutoSaved = { skuSalvo, qtdSalva ->
+                                                showScannerDialog = false
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "Palete SKU $skuSalvo salvo (${formatCount(qtdSalva)} un)."
+                                                    )
+                                                }
+                                            },
+                                            onNeedsReview = { draft ->
+                                                showScannerDialog = false
+                                                scannedDraftParaRevisar = draft
+                                            },
+                                        )
+                                    },
+                                    onDismiss = {
+                                        viewModel.clearScanError()
+                                        showScannerDialog = false
+                                    },
+                                )
+                            }
+
+                            if (movimentacaoParaVisualizar != null) {
+                                MovimentacaoDetalheDialog(
+                                    movimentacao = movimentacaoParaVisualizar!!,
+                                    onDismiss = { movimentacaoParaVisualizar = null },
+                                )
+                            }
+
+                            if (showFormSheet || movimentacaoParaEditar != null || scannedDraftParaRevisar != null) {
                                 MovimentacaoFormSheet(
                                     tipo = selectedTab,
                                     catalogoProdutos = catalogoProdutos,
                                     lotesExistentes = lotesExistentes,
                                     movimentacaoParaEditar = movimentacaoParaEditar,
+                                    scannedDraft = scannedDraftParaRevisar,
                                     isSubmitting = isSubmitting,
                                     serverError = actionError,
                                     onDismiss = {
                                         viewModel.clearActionError()
                                         showFormSheet = false
                                         movimentacaoParaEditar = null
+                                        scannedDraftParaRevisar = null
                                     },
-                                    onSubmit = { sku, desc, lote, qtd, paletes, produtoId ->
+                                    onSubmit = { sku, desc, lote, qtd, paletes, produtoId, palletDetails ->
                                         val editing = movimentacaoParaEditar
                                         if (editing == null) {
+                                            val isScannedReview = scannedDraftParaRevisar != null
                                             viewModel.adicionarMovimentacao(
                                                 registroDiarioId = registroId,
                                                 tipo = selectedTab,
@@ -436,8 +584,18 @@ fun RegistroDetalheScreen(
                                                 quantidade = qtd,
                                                 numeroPaletes = paletes,
                                                 produtoId = produtoId,
+                                                palletDetails = palletDetails,
                                                 ownerUserId = activeOwnerUid,
-                                                onSuccess = { showFormSheet = false },
+                                                checkDuplicatePallet = isScannedReview,
+                                                movimentacoesExistentes = if (isScannedReview) {
+                                                    data.saidas + data.retornos
+                                                } else {
+                                                    null
+                                                },
+                                                onSuccess = {
+                                                    showFormSheet = false
+                                                    scannedDraftParaRevisar = null
+                                                },
                                             )
                                         } else {
                                             viewModel.atualizarMovimentacao(
@@ -449,6 +607,7 @@ fun RegistroDetalheScreen(
                                                 quantidade = qtd,
                                                 numeroPaletes = paletes,
                                                 produtoId = produtoId,
+                                                palletDetails = palletDetails,
                                                 ownerUserId = activeOwnerUid,
                                                 onSuccess = { movimentacaoParaEditar = null },
                                             )
@@ -612,6 +771,22 @@ fun RegistroDetalheScreen(
                                         SkuAgrupadoCard(
                                             skuGrupo = skuGrupo,
                                             accentColor = activeAccent,
+                                            onViewMovimentacao = { mov ->
+                                                movimentacaoParaVisualizar = mov
+                                            },
+                                            onDuplicateMovimentacao = { mov ->
+                                                viewModel.clearActionError()
+                                                viewModel.duplicarMovimentacao(
+                                                    registroDiarioId = registroId,
+                                                    movimentacao = mov,
+                                                    ownerUserId = activeOwnerUid,
+                                                    onSuccess = {
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar("Item duplicado com sucesso.")
+                                                        }
+                                                    },
+                                                )
+                                            },
                                             onEditMovimentacao = { mov ->
                                                 viewModel.clearActionError()
                                                 movimentacaoParaEditar = mov
@@ -646,7 +821,14 @@ private fun filtrarSkusPorBusca(
             skuGrupo
         } else {
             val matchingLotes = skuGrupo.lotes.filter { lote ->
-                correspondeBuscaTexto(lote.loteDisplay, q)
+                correspondeBuscaTexto(lote.loteDisplay, q) ||
+                    lote.lancamentos.any { mov ->
+                        correspondeBuscaTexto(mov.materiaPrima, q) ||
+                            correspondeBuscaTexto(mov.paleteMp, q) ||
+                            correspondeBuscaTexto(mov.sscc, q) ||
+                            correspondeBuscaTexto(mov.codigoBarras, q) ||
+                            correspondeBuscaTexto(mov.numeroOrdem, q)
+                    }
             }
             if (matchingLotes.isEmpty()) {
                 null

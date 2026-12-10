@@ -98,17 +98,20 @@ import com.example.data.model.RegistroDiarioResumo
 import com.example.data.model.SemanaGrupo
 import com.example.data.model.SetorCadastrado
 import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.TurnoLogLimits
 import com.example.data.model.agruparPorAno
 import com.example.data.model.agruparPorDia
 import com.example.data.model.agruparPorMes
 import com.example.data.model.agruparPorSemana
 import com.example.data.model.filtrarRegistrosComResumo
 import com.example.data.model.formatarTituloPeriodo
+import com.example.data.export.ReportExporter
 import com.example.ui.components.ApkInstallLaunchResult
 import com.example.ui.components.AtualizacoesGitHubBottomSheet
 import com.example.ui.components.ContaFiltroSelectorCard
 import com.example.ui.components.EditarRegistroBottomSheet
 import com.example.ui.components.ExcluirRegistroConfirmDialog
+import com.example.ui.components.ExportarRelatorioDialog
 import com.example.ui.components.FiltrosRegistrosBottomSheet
 import com.example.ui.components.OfflineSyncBanner
 import com.example.ui.components.PeriodoSelectorBar
@@ -161,6 +164,7 @@ fun RegistrosListScreen(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdatePromptDialog by viewModel.showUpdatePromptDialog.collectAsStateWithLifecycle()
     val pendingApkInstall by viewModel.pendingApkInstall.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
 
     LaunchedEffect(syncCompletedEvent) {
         if (syncCompletedEvent > 0L) {
@@ -219,6 +223,7 @@ fun RegistrosListScreen(
 
     var registroParaEditar by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
     var registroParaExcluir by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
+    var registroParaExportar by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -318,6 +323,44 @@ fun RegistrosListScreen(
                     ownerUserId = target.registro.userId.ifBlank { viewModel.currentUserId },
                     onSuccess = { registroParaEditar = null },
                 )
+            },
+        )
+    }
+
+    if (registroParaExportar != null) {
+        val target = registroParaExportar!!
+        ExportarRelatorioDialog(
+            resumo = target,
+            exportState = exportState,
+            onSelectFormat = { format ->
+                viewModel.exportarRelatorioRegistroDiario(
+                    context = context,
+                    registro = target.registro,
+                    format = format,
+                )
+            },
+            onShareClick = { exported ->
+                runCatching {
+                    context.startActivity(ReportExporter.buildShareIntent(context, exported))
+                }.onFailure {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Nenhum aplicativo disponível para compartilhar.")
+                    }
+                }
+            },
+            onOpenFileClick = { exported ->
+                runCatching {
+                    context.startActivity(ReportExporter.buildViewIntent(context, exported))
+                }.onFailure {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Nenhum aplicativo instalado para abrir arquivos .${exported.format.extension}.")
+                    }
+                }
+            },
+            onRetryReset = { viewModel.clearExportState() },
+            onDismiss = {
+                viewModel.clearExportState()
+                registroParaExportar = null
             },
         )
     }
@@ -1035,6 +1078,10 @@ fun RegistrosListScreen(
                                                         viewModel.clearActionError()
                                                         registroParaEditar = resumo
                                                     },
+                                                    onExportarClick = {
+                                                        viewModel.clearExportState()
+                                                        registroParaExportar = resumo
+                                                    },
                                                     onExcluirClick = { registroParaExcluir = resumo },
                                                 )
                                             }
@@ -1056,6 +1103,10 @@ fun RegistrosListScreen(
                                                     viewModel.clearActionError()
                                                     registroParaEditar = it
                                                 },
+                                                onExportarRegistro = {
+                                                    viewModel.clearExportState()
+                                                    registroParaExportar = it
+                                                },
                                                 onExcluirRegistro = { registroParaExcluir = it },
                                             )
                                         }
@@ -1075,6 +1126,10 @@ fun RegistrosListScreen(
                                                 onEditarRegistro = {
                                                     viewModel.clearActionError()
                                                     registroParaEditar = it
+                                                },
+                                                onExportarRegistro = {
+                                                    viewModel.clearExportState()
+                                                    registroParaExportar = it
                                                 },
                                                 onExcluirRegistro = { registroParaExcluir = it },
                                             )
@@ -1097,6 +1152,10 @@ fun RegistrosListScreen(
                                                     viewModel.clearActionError()
                                                     registroParaEditar = it
                                                 },
+                                                onExportarRegistro = {
+                                                    viewModel.clearExportState()
+                                                    registroParaExportar = it
+                                                },
                                                 onExcluirRegistro = { registroParaExcluir = it },
                                             )
                                         }
@@ -1118,6 +1177,7 @@ private fun SemanaExpandableCard(
     showCreator: Boolean,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onExportarRegistro: (RegistroDiarioResumo) -> Unit,
     onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
 ) {
     var expanded by rememberSaveable("sem_${semana.weekInfo.key}") { mutableStateOf(initiallyExpanded) }
@@ -1172,6 +1232,7 @@ private fun SemanaExpandableCard(
                                 showCreator = showCreator,
                                 onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
                                 onEditarClick = { onEditarRegistro(resumo) },
+                                onExportarClick = { onExportarRegistro(resumo) },
                                 onExcluirClick = { onExcluirRegistro(resumo) },
                             )
                         }
@@ -1189,6 +1250,7 @@ private fun MesExpandableCard(
     showCreator: Boolean,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onExportarRegistro: (RegistroDiarioResumo) -> Unit,
     onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
 ) {
     var expanded by rememberSaveable("mes_${mes.key}") { mutableStateOf(initiallyExpanded) }
@@ -1244,6 +1306,7 @@ private fun MesExpandableCard(
                                 showCreator = showCreator,
                                 onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
                                 onEditarClick = { onEditarRegistro(resumo) },
+                                onExportarClick = { onExportarRegistro(resumo) },
                                 onExcluirClick = { onExcluirRegistro(resumo) },
                             )
                         }
@@ -1262,6 +1325,7 @@ private fun AnoExpandableCard(
     onFocarMesClick: (Int, Int) -> Unit,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onExportarRegistro: (RegistroDiarioResumo) -> Unit,
     onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
 ) {
     var expanded by rememberSaveable("ano_${ano.year}") { mutableStateOf(initiallyExpanded) }
@@ -1320,6 +1384,7 @@ private fun AnoExpandableCard(
                                 onFocarMesClick = { onFocarMesClick(mesNoAno.year, mesNoAno.month) },
                                 onAbrirRegistro = onAbrirRegistro,
                                 onEditarRegistro = onEditarRegistro,
+                                onExportarRegistro = onExportarRegistro,
                                 onExcluirRegistro = onExcluirRegistro,
                             )
                         }
@@ -1337,6 +1402,7 @@ private fun MesNoAnoItem(
     onFocarMesClick: () -> Unit,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onExportarRegistro: (RegistroDiarioResumo) -> Unit,
     onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
 ) {
     var mesExpanded by rememberSaveable("ano_mes_${mes.key}") { mutableStateOf(false) }
@@ -1419,6 +1485,7 @@ private fun MesNoAnoItem(
                                 showCreator = showCreator,
                                 onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
                                 onEditarClick = { onEditarRegistro(resumo) },
+                                onExportarClick = { onExportarRegistro(resumo) },
                                 onExcluirClick = { onExcluirRegistro(resumo) },
                             )
                         }
@@ -1520,9 +1587,14 @@ private fun GerenciarSetoresBottomSheet(
             ) {
                 OutlinedTextField(
                     value = novoSetorNome,
-                    onValueChange = { novoSetorNome = it },
+                    onValueChange = {
+                        novoSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                    },
                     label = { Text("Novo setor") },
                     placeholder = { Text("Ex.: Paletização") },
+                    supportingText = {
+                        Text("${novoSetorNome.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
+                    },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )

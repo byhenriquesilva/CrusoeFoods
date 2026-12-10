@@ -607,3 +607,58 @@ test("App update config /configuracoes/atualizacoes: signed-in users can read, o
   await assertFails(aliceDb.doc(docPath).delete());
 });
 
+test("Movimentacao accepts and validates extended pallet sheet metadata fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertSucceeds(
+    aliceDb.doc(`users/${ALICE_UID}/registros_diarios/reg_pallet`).set({
+      userId: ALICE_UID,
+      dataReferencia: "2026-12-09",
+      turno: "1º Turno",
+      setor: "Despaletização",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  const movRef = aliceDb.doc(`users/${ALICE_UID}/registros_diarios/reg_pallet/movimentacoes/mov_pallet_1`);
+  await assertSucceeds(
+    movRef.set({
+      userId: ALICE_UID,
+      registroDiarioId: "reg_pallet",
+      tipo: "SAIDA",
+      sku: "2600040",
+      descricao: "CP RO-170 AT SOLIDO OLEO",
+      lote: "LO6-272",
+      quantidade: 6300,
+      numeroPaletes: 1,
+      materiaPrima: "LI607221",
+      numeroPrensa: "01",
+      numeroOrdem: "18",
+      dataFabricacao: "29.09.2026",
+      horaCriacao: "18:38:10",
+      paleteMp: "2603380-2642546-003",
+      sscc: "378989431633758378",
+      codigoBarras: "(00)378989431633758378",
+      lancadoEm: new Date(),
+    })
+  );
+
+  await assertSucceeds(
+    movRef.update({
+      numeroOrdem: "19",
+      paleteMp: "2603380-2642546-004",
+    })
+  );
+
+  // Exceeding field length limits must fail
+  await assertFails(
+    movRef.update({
+      numeroPrensa: "X".repeat(33),
+    })
+  );
+  await assertFails(
+    movRef.update({
+      codigoBarras: "9".repeat(97),
+    })
+  );
+});

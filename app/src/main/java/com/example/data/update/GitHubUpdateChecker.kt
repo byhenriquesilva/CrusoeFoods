@@ -15,6 +15,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.util.Locale
 
@@ -96,7 +97,9 @@ class AndroidApkDownloader(
         onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         if (!isTrustedDownloadUrl(downloadUrl)) {
-            return@withContext Result.failure(IllegalArgumentException("Link de download inválido."))
+            return@withContext Result.failure(
+                IllegalArgumentException("Link de download inválido. Utilize apenas endereços HTTPS.")
+            )
         }
 
         val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
@@ -487,8 +490,17 @@ private fun parseReleaseObject(
 }
 
 fun isTrustedDownloadUrl(url: String): Boolean {
-    val trimmed = url.trim().lowercase(Locale.ROOT)
-    return trimmed.startsWith("https://") || trimmed.startsWith("http://")
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) return false
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+    val host = uri.host?.lowercase(Locale.ROOT)?.trim('[', ']') ?: return false
+    if (host.isBlank()) return false
+    return when (scheme) {
+        "https" -> true
+        "http" -> host == "127.0.0.1" || host == "localhost" || host == "::1"
+        else -> false
+    }
 }
 
 fun formatFileSizePtBr(bytes: Long?): String? {

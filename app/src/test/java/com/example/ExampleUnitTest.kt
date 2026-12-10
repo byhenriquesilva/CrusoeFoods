@@ -18,9 +18,16 @@ import com.example.data.model.calcularIsoWeek
 import com.example.data.model.construirResumoContasConectadas
 import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.deslocarDataPorPeriodo
+import com.example.data.model.encontrarMovimentacaoDuplicadaPorChavePalete
 import com.example.data.model.filtrarRegistrosComResumo
 import com.example.data.model.filtrarSugestoesProdutos
+import com.example.data.model.isValidIsoDate
 import com.example.data.model.normalizarTextoBusca
+import com.example.data.model.parseIsoDateParts
+import com.example.data.export.ExcelReportWriter
+import com.example.data.export.ExportFormat
+import com.example.data.export.WordReportWriter
+import com.example.data.export.buildExportFileName
 import com.example.data.update.compareSemanticVersions
 import com.example.data.update.formatFileSizePtBr
 import com.example.data.update.isTrustedDownloadUrl
@@ -31,6 +38,9 @@ import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipInputStream
+import javax.xml.parsers.DocumentBuilderFactory
 
 class ExampleUnitTest {
 
@@ -408,13 +418,306 @@ class ExampleUnitTest {
         assertTrue(compareSemanticVersions("1.1.0-beta", "1.1.0") < 0)
 
         assertTrue(isTrustedDownloadUrl("https://github.com/henry/repo/releases/download/v1.1/app.apk"))
+        assertTrue(isTrustedDownloadUrl("http://127.0.0.1:8080/app.apk"))
+        assertTrue(isTrustedDownloadUrl("http://localhost:8080/app.apk"))
+        assertEquals(false, isTrustedDownloadUrl("http://example.com/app.apk"))
         assertEquals(false, isTrustedDownloadUrl("javascript:alert(1)"))
         assertEquals("18,5 MB", formatFileSizePtBr((18.5 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun dateValidation_rejeitaDatasImpossiveisSemLancarExcecao() {
+        assertEquals(false, isValidIsoDate("2026-02-31"))
+        assertEquals(false, isValidIsoDate("2025-02-29"))
+        assertEquals(false, isValidIsoDate("2026-13-01"))
+        assertEquals(false, isValidIsoDate("2026-04-31"))
+        assertEquals(null, parseIsoDateParts("2026-02-31"))
+
+        assertTrue(isValidIsoDate("2024-02-29"))
+        assertTrue(isValidIsoDate("2026-11-15"))
+
+        // Fallback seguro ao passar data impossível para helpers de período
+        val fallbackWeek = calcularIsoWeek("2026-02-31")
+        assertTrue(fallbackWeek.isoYear in 1900..2999)
+        assertEquals("2026-02-31", deslocarDataPorPeriodo("2026-02-31", PeriodoVisualizacao.DIA, 1))
     }
 
     @Test
     fun dateFormatting_convertsIsoAndUtcMillisCorrectly() {
         assertEquals("15/11/2026", formatIsoDateToBr("2026-11-15"))
         assertEquals("2026-11-15", utcMillisToIsoDate(1794700800000L))
+    }
+
+    @Test
+    fun chaveUnicaPalete_soBloqueiaQuandoDescricaoLoteENumeroOrdemForemTodosIguais() {
+        val existente = Movimentacao(
+            id = "m_orig",
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            numeroOrdem = "18",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+        )
+        val lista = listOf(existente)
+
+        // Os 3 campos iguais (mesmo variando caixa/acento/espaço) -> encontra duplicado
+        val duplicado = encontrarMovimentacaoDuplicadaPorChavePalete(
+            existentes = lista,
+            descricao = "  cp ro-170  at sólido óleo ",
+            lote = "lo6-272",
+            numeroOrdem = " 18 ",
+        )
+        assertEquals("m_orig", duplicado?.id)
+
+        // Apenas nº de ordem diferente -> permitido
+        assertEquals(
+            null,
+            encontrarMovimentacaoDuplicadaPorChavePalete(
+                existentes = lista,
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                numeroOrdem = "19",
+            )
+        )
+
+        // Apenas lote diferente -> permitido
+        assertEquals(
+            null,
+            encontrarMovimentacaoDuplicadaPorChavePalete(
+                existentes = lista,
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-999",
+                numeroOrdem = "18",
+            )
+        )
+
+        // Apenas descrição diferente -> permitido
+        assertEquals(
+            null,
+            encontrarMovimentacaoDuplicadaPorChavePalete(
+                existentes = lista,
+                descricao = "CP RO-170 AT NATURAL",
+                lote = "LO6-272",
+                numeroOrdem = "18",
+            )
+        )
+
+        // Nº de ordem vazio não bloqueia falsamente lançamentos manuais
+        assertEquals(
+            null,
+            encontrarMovimentacaoDuplicadaPorChavePalete(
+                existentes = lista,
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                numeroOrdem = "",
+            )
+        )
+    }
+
+    @Test
+    fun excelReportWriter_geraPlanilhaOoxmlValidaEFormatada() {
+        val reg = RegistroDiario(
+            id = "reg_1",
+            dataReferencia = "2026-12-10",
+            turno = "1º Turno",
+            setor = "Extrusão & Corte",
+            criadoPorNome = "Henry Silva",
+        )
+        val movs = listOf(
+            Movimentacao(
+                id = "m1",
+                tipo = TipoMovimentacao.SAIDA.code,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 6300L,
+                numeroPaletes = 1L,
+                materiaPrima = "LI607221",
+                numeroPrensa = "01",
+                numeroOrdem = "18",
+                dataFabricacao = "29.09.2026",
+                horaCriacao = "18:38:10",
+                paleteMp = "2603380-2642546-003",
+                sscc = "378989431633758378",
+            ),
+            Movimentacao(
+                id = "m1b",
+                tipo = TipoMovimentacao.SAIDA.code,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 3700L,
+                numeroPaletes = 1L,
+                numeroOrdem = "19",
+            ),
+            Movimentacao(
+                id = "m2",
+                tipo = TipoMovimentacao.SAIDA.code,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-273",
+                quantidade = 5000L,
+                numeroPaletes = 1L,
+                numeroOrdem = "20",
+            ),
+            Movimentacao(
+                id = "m3",
+                tipo = TipoMovimentacao.RETORNO.code,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 300L,
+                numeroPaletes = 1L,
+            ),
+        )
+
+        val bytes = ExcelReportWriter.generate(reg, movs)
+        val entries = unzipXmlEntries(bytes)
+
+        assertTrue(entries.containsKey("[Content_Types].xml"))
+        assertTrue(entries.containsKey("_rels/.rels"))
+        assertTrue(entries.containsKey("xl/workbook.xml"))
+        assertTrue(entries.containsKey("xl/_rels/workbook.xml.rels"))
+        assertTrue(entries.containsKey("xl/styles.xml"))
+        assertTrue(entries.containsKey("xl/worksheets/sheet1.xml"))
+        assertTrue(entries.containsKey("xl/worksheets/sheet2.xml"))
+        assertTrue(entries.containsKey("xl/worksheets/sheet3.xml"))
+
+        entries.filterKeys { it.endsWith(".xml") || it.endsWith(".rels") }.forEach { (_, xml) ->
+            assertValidXml(xml)
+        }
+
+        val workbook = entries.getValue("xl/workbook.xml")
+        assertTrue(workbook.contains("Relatório Geral"))
+        assertTrue(workbook.contains("Resumo por SKU e Lote"))
+        assertTrue(workbook.contains("Totais por Produto"))
+
+        val sheet1 = entries.getValue("xl/worksheets/sheet1.xml")
+        assertTrue(sheet1.contains("CRUSOÉ FOODS"))
+        assertTrue(sheet1.contains("2600040"))
+        assertTrue(sheet1.contains("CP RO-170 AT SOLIDO OLEO"))
+        assertTrue(sheet1.contains("378989431633758378"))
+        assertTrue(sheet1.contains("SUMIF(A8:A11,&quot;SAÍDA&quot;,F8:F11)"))
+        assertTrue(sheet1.contains("TOTAL DE SAÍDAS"))
+        assertTrue(sheet1.contains("TOTAL DE RETORNOS"))
+        assertTrue(!sheet1.contains("SALDO LÍQUIDO"))
+        assertTrue(sheet1.contains("<autoFilter"))
+
+        val sheet2 = entries.getValue("xl/worksheets/sheet2.xml")
+        assertTrue(sheet2.contains("LO6-272"))
+        assertTrue(sheet2.contains("LO6-273"))
+        assertTrue(sheet2.contains("<v>10000</v>")) // Total do lote LO6-272 nas saídas (6300 + 3700)
+        assertTrue(sheet2.contains("<v>5000</v>"))  // Total do lote LO6-273 nas saídas
+        assertTrue(sheet2.contains("SUBTOTAL SKU 2600040"))
+        assertTrue(sheet2.contains("<v>15000</v>")) // Total SKU 2600040 saídas
+        assertTrue(sheet2.contains("TOTAL DE SAÍDAS"))
+        assertTrue(sheet2.contains("TOTAL DE RETORNOS"))
+        assertTrue(!sheet2.contains(">Lançamentos<"))
+        assertTrue(!sheet2.contains("SALDO LÍQUIDO"))
+
+        val sheet3 = entries.getValue("xl/worksheets/sheet3.xml")
+        assertTrue(sheet3.contains("TOTAIS POR PRODUTO (SKU)"))
+        assertTrue(sheet3.contains("<v>15000</v>")) // Total saídas SKU 2600040
+        assertTrue(sheet3.contains("<v>300</v>"))   // Total retornos SKU 2600040
+        assertTrue(sheet3.contains("LO6-272, LO6-273"))
+        assertTrue(sheet3.contains("TOTAL GERAL (1 produto(s))"))
+        assertTrue(!sheet3.contains("Saldo Líquido"))
+    }
+
+    @Test
+    fun wordReportWriter_geraDocumentoDocxValidoComTodasAsSecoes() {
+        val reg = RegistroDiario(
+            id = "reg_1",
+            dataReferencia = "2026-12-10",
+            turno = "2º Turno",
+            setor = "Cozinha",
+            criadoPorNome = "Henry Silva",
+        )
+        val movs = listOf(
+            Movimentacao(
+                id = "m1",
+                tipo = TipoMovimentacao.SAIDA.code,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 6300L,
+                numeroPaletes = 1L,
+                numeroOrdem = "18",
+            ),
+            Movimentacao(
+                id = "m2",
+                tipo = TipoMovimentacao.SAIDA.code,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-273",
+                quantidade = 2700L,
+                numeroPaletes = 1L,
+                numeroOrdem = "19",
+            ),
+        )
+
+        val bytes = WordReportWriter.generate(reg, movs)
+        val entries = unzipXmlEntries(bytes)
+
+        assertTrue(entries.containsKey("[Content_Types].xml"))
+        assertTrue(entries.containsKey("_rels/.rels"))
+        assertTrue(entries.containsKey("word/_rels/document.xml.rels"))
+        assertTrue(entries.containsKey("word/styles.xml"))
+        assertTrue(entries.containsKey("word/document.xml"))
+
+        entries.forEach { (_, xml) -> assertValidXml(xml) }
+
+        val doc = entries.getValue("word/document.xml")
+        assertTrue(doc.contains("CRUSOÉ FOODS"))
+        assertTrue(doc.contains("TOTAIS POR PRODUTO (SKU)"))
+        assertTrue(doc.contains("RESUMO POR PRODUTO (SKU) E LOTE — SAÍDAS"))
+        assertTrue(doc.contains("SUBTOTAL SKU 2600040"))
+        assertTrue(doc.contains("9.000 un"))
+        assertTrue(doc.contains("6.300 un"))
+        assertTrue(doc.contains("2.700 un"))
+        assertTrue(doc.contains("SAÍDAS REGISTRADAS"))
+        assertTrue(doc.contains("RETORNOS REGISTRADOS"))
+        assertTrue(doc.contains("Nenhum retorno registrado neste dia."))
+        assertTrue(doc.contains("2600040"))
+        assertTrue(!doc.contains("Saldo Líquido"))
+        assertTrue(!doc.contains(">Lançamentos<"))
+    }
+
+    @Test
+    fun buildExportFileName_sanitizaCaracteresEspeciaisEExtensao() {
+        val reg = RegistroDiario(
+            id = "r1",
+            dataReferencia = "2026-12-10",
+            turno = "1º Turno",
+            setor = "Despaletização / Área 2",
+        )
+        assertEquals(
+            "Relatorio_2026-12-10_1o_Turno_Despaletizacao_Area_2.xlsx",
+            buildExportFileName(reg, ExportFormat.EXCEL),
+        )
+        assertEquals(
+            "Relatorio_2026-12-10_1o_Turno_Despaletizacao_Area_2.docx",
+            buildExportFileName(reg, ExportFormat.WORD),
+        )
+    }
+
+    private fun unzipXmlEntries(bytes: ByteArray): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                map[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+            }
+        }
+        return map
+    }
+
+    private fun assertValidXml(xml: String) {
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }
+        factory.newDocumentBuilder().parse(ByteArrayInputStream(xml.toByteArray(Charsets.UTF_8)))
     }
 }

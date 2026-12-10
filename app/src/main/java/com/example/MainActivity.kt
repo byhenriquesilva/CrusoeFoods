@@ -23,6 +23,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.auth.authStateFlow
+import com.example.auth.configureAppCheck
 import com.example.auth.signOut
 import com.example.data.repository.TurnoLogRepository
 import com.example.data.sync.isDeviceOnline
@@ -53,6 +54,7 @@ private const val ROUTE_CONTAS_CONECTADAS = "contas_conectadas"
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             TurnoLogTheme {

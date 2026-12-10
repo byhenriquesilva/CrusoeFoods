@@ -7,12 +7,15 @@ import com.example.data.handleFirestoreError
 import com.example.data.model.ContaConectada
 import com.example.data.model.DeletedRegistroSnapshot
 import com.example.data.model.Movimentacao
+import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
 import com.example.data.model.SetorCadastrado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.TurnoLogLimits
+import com.example.data.model.isValidIsoDate
 import com.example.data.sync.isDeviceOnline
 import com.example.data.update.AtualizacaoConfig
 import com.example.data.update.parseGitHubRepoSlug
@@ -419,14 +422,28 @@ class TurnoLogRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        val trimmedData = dataReferencia.trim()
+        val trimmedTurno = turno.trim()
+        val trimmedSetor = setor.trim()
+        if (!isValidIsoDate(trimmedData)) {
+            return Result.failure(IllegalArgumentException("Data de referência inválida."))
+        }
+        if (trimmedTurno !in TurnoLogDefaults.turnos) {
+            return Result.failure(IllegalArgumentException("Turno inválido."))
+        }
+        if (trimmedSetor.length !in TurnoLogLimits.MIN_REGISTRO_SETOR_LENGTH..TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH) {
+            return Result.failure(
+                IllegalArgumentException("O setor deve ter entre 1 e ${TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH} caracteres.")
+            )
+        }
         val (autorNome, autorEmail) = resolveCurrentUserAuthor()
         val docRef = db.collection("users").document(uid)
             .collection("registros_diarios").document()
         val payload = mapOf(
             "userId" to uid,
-            "dataReferencia" to dataReferencia.trim(),
-            "turno" to turno.trim(),
-            "setor" to setor.trim(),
+            "dataReferencia" to trimmedData,
+            "turno" to trimmedTurno,
+            "setor" to trimmedSetor,
             "criadoPorNome" to autorNome,
             "criadoPorEmail" to autorEmail,
             "criadoEm" to FieldValue.serverTimestamp(),
@@ -451,6 +468,9 @@ class TurnoLogRepository(
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
+        }
+        if (!isSafeDocId(registroId)) {
+            return Result.failure(IllegalArgumentException("Identificador do registro inválido."))
         }
         val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
         val docRef = db.collection("users").document(targetUid)
@@ -486,13 +506,30 @@ class TurnoLogRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        if (!isSafeDocId(registroId)) {
+            return Result.failure(IllegalArgumentException("Identificador do registro inválido."))
+        }
+        val trimmedData = dataReferencia.trim()
+        val trimmedTurno = turno.trim()
+        val trimmedSetor = setor.trim()
+        if (!isValidIsoDate(trimmedData)) {
+            return Result.failure(IllegalArgumentException("Data de referência inválida."))
+        }
+        if (trimmedTurno !in TurnoLogDefaults.turnos) {
+            return Result.failure(IllegalArgumentException("Turno inválido."))
+        }
+        if (trimmedSetor.length !in TurnoLogLimits.MIN_REGISTRO_SETOR_LENGTH..TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH) {
+            return Result.failure(
+                IllegalArgumentException("O setor deve ter entre 1 e ${TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH} caracteres.")
+            )
+        }
         val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
         val docRef = db.collection("users").document(targetUid)
             .collection("registros_diarios").document(registroId)
         val updates = mapOf(
-            "dataReferencia" to dataReferencia.trim(),
-            "turno" to turno.trim(),
-            "setor" to setor.trim(),
+            "dataReferencia" to trimmedData,
+            "turno" to trimmedTurno,
+            "setor" to trimmedSetor,
             "atualizadoEm" to FieldValue.serverTimestamp(),
         )
         return try {
@@ -623,6 +660,7 @@ class TurnoLogRepository(
                     if (mov.produtoId.isNotBlank()) {
                         movPayload["produtoId"] = mov.produtoId
                     }
+                    putPalletDetailsIfPresent(movPayload, mov.palletDetails)
                     batch.set(movRef, movPayload)
                 }
                 commitWriteOfflineSafe(batch.commit(), OperationType.CREATE, regRef.path)
@@ -646,6 +684,7 @@ class TurnoLogRepository(
         quantidade: Long,
         numeroPaletes: Long,
         produtoId: String = "",
+        palletDetails: PalletDetails = PalletDetails(),
         ownerUserId: String? = null,
     ): Result<String> {
         val uid = try {
@@ -653,6 +692,18 @@ class TurnoLogRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        if (!isSafeDocId(registroDiarioId)) {
+            return Result.failure(IllegalArgumentException("Identificador do registro inválido."))
+        }
+        val trimmedSku = sku.trim()
+        val trimmedDesc = descricao.trim()
+        val trimmedLote = lote.trim()
+        val trimmedProdutoId = produtoId.trim().take(TurnoLogLimits.MAX_PRODUTO_ID_LENGTH)
+        val trimmedPallet = palletDetails.normalized()
+        validateMovimentacaoFields(trimmedSku, trimmedDesc, trimmedLote, quantidade, numeroPaletes)?.let { msg ->
+            return Result.failure(IllegalArgumentException(msg))
+        }
+
         val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
         val docRef = db.collection("users").document(targetUid)
             .collection("registros_diarios").document(registroDiarioId)
@@ -662,16 +713,17 @@ class TurnoLogRepository(
             "userId" to targetUid,
             "registroDiarioId" to registroDiarioId,
             "tipo" to tipo.code,
-            "sku" to sku.trim(),
-            "descricao" to descricao.trim(),
-            "lote" to lote.trim(),
+            "sku" to trimmedSku,
+            "descricao" to trimmedDesc,
+            "lote" to trimmedLote,
             "quantidade" to quantidade,
             "numeroPaletes" to numeroPaletes,
             "lancadoEm" to FieldValue.serverTimestamp(),
         )
-        if (produtoId.isNotBlank()) {
-            payload["produtoId"] = produtoId.trim()
+        if (trimmedProdutoId.isNotBlank()) {
+            payload["produtoId"] = trimmedProdutoId
         }
+        putPalletDetailsIfPresent(payload, trimmedPallet)
         return try {
             commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
             Result.success(docRef.id)
@@ -692,6 +744,7 @@ class TurnoLogRepository(
         quantidade: Long,
         numeroPaletes: Long,
         produtoId: String = "",
+        palletDetails: PalletDetails = PalletDetails(),
         ownerUserId: String? = null,
     ): Result<Unit> {
         val uid = try {
@@ -699,21 +752,39 @@ class TurnoLogRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        if (!isSafeDocId(registroDiarioId) || !isSafeDocId(movimentacaoId)) {
+            return Result.failure(IllegalArgumentException("Identificador do lançamento inválido."))
+        }
+        val trimmedSku = sku.trim()
+        val trimmedDesc = descricao.trim()
+        val trimmedLote = lote.trim()
+        val trimmedProdutoId = produtoId.trim().take(TurnoLogLimits.MAX_PRODUTO_ID_LENGTH)
+        val trimmedPallet = palletDetails.normalized()
+        validateMovimentacaoFields(trimmedSku, trimmedDesc, trimmedLote, quantidade, numeroPaletes)?.let { msg ->
+            return Result.failure(IllegalArgumentException(msg))
+        }
+
         val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
         val docRef = db.collection("users").document(targetUid)
             .collection("registros_diarios").document(registroDiarioId)
             .collection("movimentacoes").document(movimentacaoId)
 
-        val updates = mutableMapOf<String, Any>(
-            "sku" to sku.trim(),
-            "descricao" to descricao.trim(),
-            "lote" to lote.trim(),
+        val updates = mapOf<String, Any>(
+            "sku" to trimmedSku,
+            "descricao" to trimmedDesc,
+            "lote" to trimmedLote,
             "quantidade" to quantidade,
             "numeroPaletes" to numeroPaletes,
+            "produtoId" to trimmedProdutoId,
+            "materiaPrima" to trimmedPallet.materiaPrima,
+            "numeroPrensa" to trimmedPallet.numeroPrensa,
+            "numeroOrdem" to trimmedPallet.numeroOrdem,
+            "dataFabricacao" to trimmedPallet.dataFabricacao,
+            "horaCriacao" to trimmedPallet.horaCriacao,
+            "paleteMp" to trimmedPallet.paleteMp,
+            "sscc" to trimmedPallet.sscc,
+            "codigoBarras" to trimmedPallet.codigoBarras,
         )
-        if (produtoId.isNotBlank()) {
-            updates["produtoId"] = produtoId.trim()
-        }
         return try {
             commitWriteOfflineSafe(docRef.update(updates), OperationType.UPDATE, docRef.path)
             Result.success(Unit)
@@ -733,6 +804,9 @@ class TurnoLogRepository(
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
+        }
+        if (!isSafeDocId(registroDiarioId)) {
+            return Result.failure(IllegalArgumentException("Identificador do registro inválido."))
         }
         val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
         val collectionRef = db.collection("users").document(targetUid)
@@ -763,6 +837,9 @@ class TurnoLogRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        if (!isSafeDocId(registroDiarioId) || !isSafeDocId(movimentacaoId)) {
+            return Result.failure(IllegalArgumentException("Identificador do lançamento inválido."))
+        }
         val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
         val docRef = db.collection("users").document(targetUid)
             .collection("registros_diarios").document(registroDiarioId)
@@ -786,6 +863,9 @@ class TurnoLogRepository(
         }
         val trimmedSku = sku.trim()
         val trimmedNome = nomeItem.trim()
+        validateProdutoFields(trimmedSku, trimmedNome)?.let { msg ->
+            return Result.failure(IllegalArgumentException(msg))
+        }
         val collectionRef = db.collection("produtos")
         val (autorNome, autorEmail) = resolveCurrentUserAuthor()
         return try {
@@ -824,9 +904,14 @@ class TurnoLogRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        require(produto.id.isNotBlank()) { "ID do produto inválido para edição." }
+        if (!isSafeDocId(produto.id)) {
+            return Result.failure(IllegalArgumentException("ID do produto inválido para edição."))
+        }
         val trimmedSku = novoSku.trim()
         val trimmedNome = novoNomeItem.trim()
+        validateProdutoFields(trimmedSku, trimmedNome)?.let { msg ->
+            return Result.failure(IllegalArgumentException(msg))
+        }
         val collectionRef = db.collection("produtos")
         val docRef = collectionRef.document(produto.id)
         return try {
@@ -860,6 +945,9 @@ class TurnoLogRepository(
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
+        }
+        if (!isSafeDocId(produtoId)) {
+            return Result.failure(IllegalArgumentException("ID do produto inválido para exclusão."))
         }
         val docRef = db.collection("produtos").document(produtoId)
         return try {
@@ -954,10 +1042,18 @@ class TurnoLogRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        val trimmedNome = nome.trim()
+        if (trimmedNome.length !in TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH..TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "O nome do setor deve ter entre ${TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH} e ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
+                )
+            )
+        }
         val docRef = db.collection("users").document(uid).collection("setores").document()
         val payload = mapOf(
             "userId" to uid,
-            "nome" to nome.trim(),
+            "nome" to trimmedNome,
             "criadoEm" to FieldValue.serverTimestamp(),
         )
         return try {
@@ -976,6 +1072,9 @@ class TurnoLogRepository(
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
+        }
+        if (!isSafeDocId(setorId)) {
+            return Result.failure(IllegalArgumentException("ID do setor inválido."))
         }
         val docRef = db.collection("users").document(uid).collection("setores").document(setorId)
         return try {
@@ -1136,6 +1235,14 @@ class TurnoLogRepository(
                             put("quantidade", mov.quantidade)
                             put("numeroPaletes", mov.numeroPaletes)
                             if (mov.produtoId.isNotBlank()) put("produtoId", mov.produtoId)
+                            if (mov.materiaPrima.isNotBlank()) put("materiaPrima", mov.materiaPrima)
+                            if (mov.numeroPrensa.isNotBlank()) put("numeroPrensa", mov.numeroPrensa)
+                            if (mov.numeroOrdem.isNotBlank()) put("numeroOrdem", mov.numeroOrdem)
+                            if (mov.dataFabricacao.isNotBlank()) put("dataFabricacao", mov.dataFabricacao)
+                            if (mov.horaCriacao.isNotBlank()) put("horaCriacao", mov.horaCriacao)
+                            if (mov.paleteMp.isNotBlank()) put("paleteMp", mov.paleteMp)
+                            if (mov.sscc.isNotBlank()) put("sscc", mov.sscc)
+                            if (mov.codigoBarras.isNotBlank()) put("codigoBarras", mov.codigoBarras)
                         }
                     )
                 }
@@ -1218,10 +1325,18 @@ class TurnoLogRepository(
 
             val produtosArray = root.optJSONArray("produtos") ?: JSONArray()
             for (i in 0 until produtosArray.length()) {
-                val obj = produtosArray.getJSONObject(i)
+                val obj = produtosArray.optJSONObject(i) ?: continue
                 val sku = obj.optString("sku").trim()
                 val nomeItem = obj.optString("nomeItem").trim()
-                if (sku.isNotBlank() && nomeItem.isNotBlank() && existingSkus.add(sku.uppercase())) {
+                if (sku.isBlank() ||
+                    sku.length > TurnoLogLimits.MAX_SKU_LENGTH ||
+                    nomeItem.isBlank() ||
+                    nomeItem.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH ||
+                    existingSkus.contains(sku.uppercase())
+                ) {
+                    continue
+                }
+                try {
                     val docId = obj.optString("id").takeIf { isSafeDocId(it) }
                     val ref = if (docId != null) {
                         globalProdutosCol.document(docId)
@@ -1239,8 +1354,8 @@ class TurnoLogRepository(
                             ref.set(
                                 mapOf(
                                     "userId" to uid,
-                                    "sku" to sku.take(64),
-                                    "nomeItem" to nomeItem.take(160),
+                                    "sku" to sku,
+                                    "nomeItem" to nomeItem,
                                     "criadoPorNome" to nomeAutor,
                                     "criadoPorEmail" to emailAutor,
                                     "criadoEm" to FieldValue.serverTimestamp(),
@@ -1250,8 +1365,13 @@ class TurnoLogRepository(
                             OperationType.CREATE,
                             ref.path,
                         )
+                        existingSkus.add(sku.uppercase())
                         prodCount++
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Pula item inválido sem interromper os demais itens do backup
                 }
             }
 
@@ -1261,9 +1381,14 @@ class TurnoLogRepository(
 
             val setoresArray = root.optJSONArray("setores") ?: JSONArray()
             for (i in 0 until setoresArray.length()) {
-                val obj = setoresArray.getJSONObject(i)
+                val obj = setoresArray.optJSONObject(i) ?: continue
                 val nome = obj.optString("nome").trim()
-                if (nome.length >= 2 && existingSetorNames.add(nome.lowercase())) {
+                if (nome.length !in TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH..TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH ||
+                    existingSetorNames.contains(nome.lowercase())
+                ) {
+                    continue
+                }
+                try {
                     val setorRef = userRef.collection("setores").document()
                     commitWriteOfflineSafe(
                         setorRef.set(
@@ -1276,17 +1401,27 @@ class TurnoLogRepository(
                         OperationType.CREATE,
                         setorRef.path,
                     )
+                    existingSetorNames.add(nome.lowercase())
                     setorCount++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Pula setor inválido e continua restauração
                 }
             }
 
-            val registrosArray = root.optJSONArray("registros_diarios") ?: JSONArray()
+            val registrosArray = root.optJSONArray("registros_diarios")
+                ?: root.optJSONArray("registros")
+                ?: JSONArray()
             for (i in 0 until registrosArray.length()) {
-                val regObj = registrosArray.getJSONObject(i)
+                val regObj = registrosArray.optJSONObject(i) ?: continue
                 val dataRef = regObj.optString("dataReferencia").trim()
                 val turno = regObj.optString("turno").trim()
                 val setor = regObj.optString("setor").trim()
-                if (dataRef.length != 10 || turno !in listOf("1º Turno", "2º Turno") || setor.isBlank()) {
+                if (!isValidIsoDate(dataRef) ||
+                    turno !in TurnoLogDefaults.turnos ||
+                    setor.length !in TurnoLogLimits.MIN_REGISTRO_SETOR_LENGTH..TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH
+                ) {
                     continue
                 }
                 val regId = regObj.optString("id").takeIf { isSafeDocId(it) }
@@ -1295,49 +1430,89 @@ class TurnoLogRepository(
                 } else {
                     userRef.collection("registros_diarios").document()
                 }
-                if (!getDocumentOfflineSafe(regRef).exists()) {
-                    commitWriteOfflineSafe(
-                        regRef.set(
-                            mapOf(
-                                "userId" to uid,
-                                "dataReferencia" to dataRef,
-                                "turno" to turno,
-                                "setor" to setor,
-                                "criadoEm" to FieldValue.serverTimestamp(),
-                                "atualizadoEm" to FieldValue.serverTimestamp(),
-                            )
-                        ),
-                        OperationType.CREATE,
-                        regRef.path,
-                    )
-                    regCount++
+                val parentReady = try {
+                    if (!getDocumentOfflineSafe(regRef).exists()) {
+                        commitWriteOfflineSafe(
+                            regRef.set(
+                                mapOf(
+                                    "userId" to uid,
+                                    "dataReferencia" to dataRef,
+                                    "turno" to turno,
+                                    "setor" to setor,
+                                    "criadoEm" to FieldValue.serverTimestamp(),
+                                    "atualizadoEm" to FieldValue.serverTimestamp(),
+                                )
+                            ),
+                            OperationType.CREATE,
+                            regRef.path,
+                        )
+                        regCount++
+                    }
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
                 }
+                if (!parentReady) continue
 
                 val movsArray = regObj.optJSONArray("movimentacoes") ?: JSONArray()
                 for (j in 0 until movsArray.length()) {
-                    val movObj = movsArray.getJSONObject(j)
-                    val movId = movObj.optString("id").takeIf { isSafeDocId(it) }
-                    val movRef = if (movId != null) {
-                        regRef.collection("movimentacoes").document(movId)
-                    } else {
-                        regRef.collection("movimentacoes").document()
+                    val movObj = movsArray.optJSONObject(j) ?: continue
+                    val rawTipo = movObj.optString("tipo").trim().ifBlank { TipoMovimentacao.SAIDA.code }
+                    val sku = movObj.optString("sku").trim()
+                    val descricao = movObj.optString("descricao").trim()
+                    val lote = movObj.optString("lote").trim()
+                    val quantidade = if (movObj.has("quantidade")) movObj.optLong("quantidade", -1L) else -1L
+                    val numeroPaletes = movObj.optLong("numeroPaletes", 0L)
+
+                    if ((rawTipo != TipoMovimentacao.SAIDA.code && rawTipo != TipoMovimentacao.RETORNO.code) ||
+                        validateMovimentacaoFields(sku, descricao, lote, quantidade, numeroPaletes) != null
+                    ) {
+                        continue
                     }
-                    if (!getDocumentOfflineSafe(movRef).exists()) {
-                        val payload = mutableMapOf<String, Any>(
-                            "userId" to uid,
-                            "registroDiarioId" to regRef.id,
-                            "tipo" to movObj.optString("tipo").ifBlank { TipoMovimentacao.SAIDA.code },
-                            "sku" to movObj.optString("sku").trim(),
-                            "descricao" to movObj.optString("descricao").trim(),
-                            "lote" to movObj.optString("lote").trim(),
-                            "quantidade" to movObj.optLong("quantidade", 1L).coerceAtLeast(1L),
-                            "numeroPaletes" to movObj.optLong("numeroPaletes", 0L).coerceAtLeast(0L),
-                            "lancadoEm" to FieldValue.serverTimestamp(),
-                        )
-                        val prodId = movObj.optString("produtoId").trim()
-                        if (prodId.isNotBlank()) payload["produtoId"] = prodId
-                        commitWriteOfflineSafe(movRef.set(payload), OperationType.CREATE, movRef.path)
-                        movCount++
+
+                    try {
+                        val movId = movObj.optString("id").takeIf { isSafeDocId(it) }
+                        val movRef = if (movId != null) {
+                            regRef.collection("movimentacoes").document(movId)
+                        } else {
+                            regRef.collection("movimentacoes").document()
+                        }
+                        if (!getDocumentOfflineSafe(movRef).exists()) {
+                            val payload = mutableMapOf<String, Any>(
+                                "userId" to uid,
+                                "registroDiarioId" to regRef.id,
+                                "tipo" to rawTipo,
+                                "sku" to sku,
+                                "descricao" to descricao,
+                                "lote" to lote,
+                                "quantidade" to quantidade,
+                                "numeroPaletes" to numeroPaletes,
+                                "lancadoEm" to FieldValue.serverTimestamp(),
+                            )
+                            val prodId = movObj.optString("produtoId").trim()
+                            if (prodId.isNotBlank() && prodId.length <= TurnoLogLimits.MAX_PRODUTO_ID_LENGTH) {
+                                payload["produtoId"] = prodId
+                            }
+                            val restoredPallet = PalletDetails(
+                                materiaPrima = movObj.optString("materiaPrima"),
+                                numeroPrensa = movObj.optString("numeroPrensa"),
+                                numeroOrdem = movObj.optString("numeroOrdem"),
+                                dataFabricacao = movObj.optString("dataFabricacao"),
+                                horaCriacao = movObj.optString("horaCriacao"),
+                                paleteMp = movObj.optString("paleteMp"),
+                                sscc = movObj.optString("sscc"),
+                                codigoBarras = movObj.optString("codigoBarras"),
+                            ).normalized()
+                            putPalletDetailsIfPresent(payload, restoredPallet)
+                            commitWriteOfflineSafe(movRef.set(payload), OperationType.CREATE, movRef.path)
+                            movCount++
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Pula movimentação inválida sem interromper o restante do backup
                     }
                 }
             }
@@ -1358,6 +1533,53 @@ class TurnoLogRepository(
         }
     }
 
+    private fun validateMovimentacaoFields(
+        sku: String,
+        descricao: String,
+        lote: String,
+        quantidade: Long,
+        numeroPaletes: Long,
+    ): String? = when {
+        sku.isBlank() -> "Informe o SKU do material."
+        sku.length > TurnoLogLimits.MAX_SKU_LENGTH ->
+            "O SKU deve ter no máximo ${TurnoLogLimits.MAX_SKU_LENGTH} caracteres."
+        descricao.isBlank() -> "Informe a descrição do material."
+        descricao.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH ->
+            "A descrição deve ter no máximo ${TurnoLogLimits.MAX_DESCRICAO_LENGTH} caracteres."
+        lote.length > TurnoLogLimits.MAX_LOTE_LENGTH ->
+            "O lote deve ter no máximo ${TurnoLogLimits.MAX_LOTE_LENGTH} caracteres."
+        quantidade !in TurnoLogLimits.MIN_QUANTIDADE..TurnoLogLimits.MAX_QUANTIDADE ->
+            "A quantidade deve ficar entre ${TurnoLogLimits.MIN_QUANTIDADE} e 10.000.000."
+        numeroPaletes !in TurnoLogLimits.MIN_PALETES..TurnoLogLimits.MAX_PALETES ->
+            "O número de paletes deve ficar entre 0 e 100.000."
+        else -> null
+    }
+
+    private fun validateProdutoFields(sku: String, nomeItem: String): String? = when {
+        sku.isBlank() -> "Informe o SKU do produto."
+        sku.length > TurnoLogLimits.MAX_SKU_LENGTH ->
+            "O SKU deve ter no máximo ${TurnoLogLimits.MAX_SKU_LENGTH} caracteres."
+        nomeItem.isBlank() -> "Informe o Nome do Item."
+        nomeItem.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH ->
+            "O Nome do Item deve ter no máximo ${TurnoLogLimits.MAX_DESCRICAO_LENGTH} caracteres."
+        else -> null
+    }
+
+    private fun putPalletDetailsIfPresent(
+        payload: MutableMap<String, Any>,
+        details: PalletDetails,
+    ) {
+        val normalized = details.normalized()
+        if (normalized.materiaPrima.isNotBlank()) payload["materiaPrima"] = normalized.materiaPrima
+        if (normalized.numeroPrensa.isNotBlank()) payload["numeroPrensa"] = normalized.numeroPrensa
+        if (normalized.numeroOrdem.isNotBlank()) payload["numeroOrdem"] = normalized.numeroOrdem
+        if (normalized.dataFabricacao.isNotBlank()) payload["dataFabricacao"] = normalized.dataFabricacao
+        if (normalized.horaCriacao.isNotBlank()) payload["horaCriacao"] = normalized.horaCriacao
+        if (normalized.paleteMp.isNotBlank()) payload["paleteMp"] = normalized.paleteMp
+        if (normalized.sscc.isNotBlank()) payload["sscc"] = normalized.sscc
+        if (normalized.codigoBarras.isNotBlank()) payload["codigoBarras"] = normalized.codigoBarras
+    }
+
     private fun isSafeDocId(id: String): Boolean =
-        id.isNotBlank() && id.length <= 128 && id.matches(Regex("^[a-zA-Z0-9_\\-]+$"))
+        id.isNotBlank() && id.length <= TurnoLogLimits.MAX_PRODUTO_ID_LENGTH && id.matches(Regex("^[a-zA-Z0-9_\\-]+$"))
 }

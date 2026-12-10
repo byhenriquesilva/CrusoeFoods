@@ -1,0 +1,6 @@
+{
+  "name": "Crusoé Foods",
+  "description": "Controle de registros diários de movimentação de materiais por turno e setor, com abas de saídas e retornos, agrupamento por lote e histórico persistente.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -3,4 +3,10 @@
     <cache-path
         name="apk_updates"
         path="updates/" />
+    <cache-path
+        name="scanned_sheets"
+        path="scans/" />
+    <cache-path
+        name="exported_reports"
+        path="exports/" />
 </paths>
