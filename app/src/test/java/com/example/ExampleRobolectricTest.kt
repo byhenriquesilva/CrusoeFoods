@@ -1589,4 +1589,44 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("compartilhar_relatorio_button").assertIsDisplayed().performClick()
         assertTrue(shareTriggered)
     }
+
+    @Test
+    fun configureAppCheck_usaRecaptchaSemTokenDeHarnessEPersisteQuandoTokenPresente() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(
+                context,
+                FirebaseOptions.Builder()
+                    .setApplicationId("1:107969794634:android:c8b704b51ed8c997f24cb3")
+                    .setProjectId("gen-lang-client-0388656898")
+                    .setApiKey("fake-api-key")
+                    .build()
+            )!!
+        } else {
+            FirebaseApp.getInstance()
+        }
+        val persistenceKey = app.persistenceKey
+        val debugPrefs = context.getSharedPreferences(
+            "com.google.firebase.appcheck.debug.store.$persistenceKey",
+            Context.MODE_PRIVATE
+        )
+        val metaPrefs = context.getSharedPreferences("turnolog_app_check_meta", Context.MODE_PRIVATE)
+        debugPrefs.edit().clear().commit()
+        metaPrefs.edit().clear().commit()
+
+        // Sem token de harness (ex.: APK debug instalado direto no celular físico) -> usa reCAPTCHA Enterprise
+        val withoutToken = com.example.auth.configureAppCheck(context, null)
+        assertEquals(com.example.auth.AppCheckInstalledProvider.RECAPTCHA, withoutToken)
+        assertEquals(null, debugPrefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null))
+
+        // Com token no Intent (emulador / suite de testes) -> salva sincronamente e instala DebugAppCheckProviderFactory
+        val harnessIntent = android.content.Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", "harness-secret-uuid")
+        val withToken = com.example.auth.configureAppCheck(context, harnessIntent)
+        assertEquals(com.example.auth.AppCheckInstalledProvider.DEBUG_HARNESS, withToken)
+        assertEquals("harness-secret-uuid", debugPrefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null))
+
+        // Reabertura subsequente preserva o token verificado de harness
+        val subsequent = com.example.auth.configureAppCheck(context, null)
+        assertEquals(com.example.auth.AppCheckInstalledProvider.DEBUG_HARNESS, subsequent)
+    }
 }
