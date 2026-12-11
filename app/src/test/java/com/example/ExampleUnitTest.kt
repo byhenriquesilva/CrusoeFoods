@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.model.CargoPermissao
 import com.example.data.model.ContaConectada
 import com.example.data.model.FiltroExistencia
 import com.example.data.model.FiltroRegistros
@@ -18,12 +19,17 @@ import com.example.data.model.calcularIsoWeek
 import com.example.data.model.construirResumoContasConectadas
 import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.deslocarDataPorPeriodo
+import com.example.data.model.encontrarMovimentacaoDuplicadaParaLancamento
 import com.example.data.model.encontrarMovimentacaoDuplicadaPorChavePalete
+import com.example.data.model.encontrarPaleteConhecidoPorSscc
 import com.example.data.model.filtrarRegistrosComResumo
 import com.example.data.model.filtrarSugestoesProdutos
 import com.example.data.model.isValidIsoDate
 import com.example.data.model.normalizarTextoBusca
+import com.example.data.model.normalizeSscc
 import com.example.data.model.parseIsoDateParts
+import com.example.data.scanner.parseGs1Barcode
+import com.example.data.scanner.parsePalletSheetFromOcrText
 import com.example.data.export.ExcelReportWriter
 import com.example.data.export.ExportFormat
 import com.example.data.export.WordReportWriter
@@ -378,8 +384,20 @@ class ExampleUnitTest {
         assertEquals(3, todas.size)
 
         val contasDocs = listOf(
-            ContaConectada(id = "uid_bob", userId = "uid_bob", nome = "Bob Oliveira", email = "bob@crusoe.com"),
-            ContaConectada(id = "uid_sem_reg", userId = "uid_sem_reg", nome = "Carla", email = "carla@crusoe.com"),
+            ContaConectada(
+                id = "uid_bob",
+                userId = "uid_bob",
+                nome = "Bob Oliveira",
+                email = "bob@crusoe.com",
+                cargo = CargoPermissao.USUARIO.code,
+            ),
+            ContaConectada(
+                id = "uid_sem_reg",
+                userId = "uid_sem_reg",
+                nome = "Carla",
+                email = "carla@crusoe.com",
+                cargo = CargoPermissao.ADMIN.code,
+            ),
         )
         val resumoContas = construirResumoContasConectadas(
             contas = contasDocs,
@@ -387,19 +405,25 @@ class ExampleUnitTest {
             currentUserId = "uid_admin",
         )
         assertEquals(4, resumoContas.size)
-        // Current user vem primeiro
+        // Current user vem primeiro (henrysilva1707@gmail.com = DEV)
         assertEquals("uid_admin", resumoContas.first().userId)
-        assertTrue(resumoContas.first().isAdmin)
+        assertEquals(CargoPermissao.DEV, resumoContas.first().cargo)
+        assertTrue(resumoContas.first().isDev)
+        assertTrue(resumoContas.first().canManageOtherAccounts)
         assertTrue(resumoContas.first().isCurrentUser)
         // Bob aproveita metadados de ContaConectada e conta 1 registro
         val bob = resumoContas.first { it.userId == "uid_bob" }
         assertEquals("Bob Oliveira", bob.tituloDisplay)
         assertEquals("bob@crusoe.com", bob.subtituloDisplay)
         assertEquals(1, bob.registrosCount)
+        assertEquals(CargoPermissao.USUARIO, bob.cargo)
         assertEquals("BO", bob.iniciais)
-        // Carla aparece mesmo com 0 registros
+        // Carla aparece mesmo com 0 registros e com tag ADMIN atribuída
         val carla = resumoContas.first { it.userId == "uid_sem_reg" }
         assertEquals(0, carla.registrosCount)
+        assertEquals(CargoPermissao.ADMIN, carla.cargo)
+        assertTrue(carla.isAdmin)
+        assertTrue(carla.canManageOtherAccounts)
     }
 
     @Test
@@ -719,5 +743,125 @@ class ExampleUnitTest {
             isNamespaceAware = true
         }
         factory.newDocumentBuilder().parse(ByteArrayInputStream(xml.toByteArray(Charsets.UTF_8)))
+    }
+
+    @Test
+    fun parseGs1Barcode_extraiSsccEGs1ComESemParenteses() {
+        val simples = parseGs1Barcode("(00)378989431633758378", "GS1-128")
+        assertEquals("378989431633758378", simples?.sscc)
+        assertEquals("(00)378989431633758378", simples?.displayCode)
+        assertTrue(simples?.isGs1Format == true)
+
+        val completoParen = parseGs1Barcode(
+            "(241)2600040(10)LO6-272(37)6300(00)378989431633758378(11)260929",
+            "GS1-128",
+        )
+        assertEquals("378989431633758378", completoParen?.sscc)
+        assertEquals("2600040", completoParen?.referencia)
+        assertEquals("LO6-272", completoParen?.lote)
+        assertEquals(6300L, completoParen?.quantidade)
+        assertEquals("29.09.2026", completoParen?.dataFabricacao)
+
+        val rawFnc1 = parseGs1Barcode(
+            "]C10037898943163375837810LO6-272\u001D376300",
+            "GS1-128",
+        )
+        assertEquals("378989431633758378", rawFnc1?.sscc)
+        assertEquals("LO6-272", rawFnc1?.lote)
+        assertEquals(6300L, rawFnc1?.quantidade)
+
+        val plain20 = parseGs1Barcode("00378989431633758378", "GS1-128")
+        assertEquals("378989431633758378", plain20?.sscc)
+        assertEquals("(00)378989431633758378", plain20?.displayCode)
+    }
+
+    @Test
+    fun parsePalletSheetFromOcrText_extraiCamposOfflineECompletaComCatalogoEBarcode() {
+        val ocrTexto = """
+            REFERENCIA
+            2600040
+            LOTE: LO6-272
+            CANTIDAD: 6.300 UN
+            MP: LI607221
+            Nº PRENSA: 01
+            Nº ORDEN: 18
+            FECHA DE FABRICACION: 29.09.2026
+            HORA DE CREACIÓN: 18:38:10
+            PAL. MP: 2603380-2642546-003
+        """.trimIndent()
+
+        val catalogo = listOf(
+            ProdutoCatalogo(id = "prod_1", sku = "2600040", nomeItem = "CP RO-170 AT SOLIDO OLEO")
+        )
+        val barcode = parseGs1Barcode("(00)378989431633758378", "GS1-128")
+
+        val parsed = parsePalletSheetFromOcrText(
+            rawText = ocrTexto,
+            preDetectedBarcode = barcode,
+            catalogoProdutos = catalogo,
+        )
+
+        assertEquals("2600040", parsed.referencia)
+        assertEquals("CP RO-170 AT SOLIDO OLEO", parsed.descricao)
+        assertEquals("LO6-272", parsed.lote)
+        assertEquals(6300L, parsed.quantidade)
+        assertEquals("LI607221", parsed.palletDetails.materiaPrima)
+        assertEquals("01", parsed.palletDetails.numeroPrensa)
+        assertEquals("18", parsed.palletDetails.numeroOrdem)
+        assertEquals("29.09.2026", parsed.palletDetails.dataFabricacao)
+        assertEquals("18:38:10", parsed.palletDetails.horaCriacao)
+        assertEquals("2603380-2642546-003", parsed.palletDetails.paleteMp)
+        assertEquals("378989431633758378", parsed.palletDetails.sscc)
+        assertEquals("(00)378989431633758378", parsed.palletDetails.codigoBarras)
+        assertTrue(parsed.hasRequiredFields())
+    }
+
+    @Test
+    fun ssccDuplicadoERetorno_bloqueiaMesmoTipoEPermiteRetornoComAutoPreenchimento() {
+        assertEquals("378989431633758378", normalizeSscc("(00) 378989431633758378"))
+        assertEquals("378989431633758378", normalizeSscc("00378989431633758378"))
+
+        val saidaExistente = Movimentacao(
+            id = "m_saida_1",
+            tipo = TipoMovimentacao.SAIDA.code,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            numeroOrdem = "18",
+            sscc = "378989431633758378",
+        )
+        val existentes = listOf(saidaExistente)
+
+        // Mesma aba (SAIDA) + mesmo SSCC -> bloqueia duplicado
+        val dupSaida = encontrarMovimentacaoDuplicadaParaLancamento(
+            existentes = existentes,
+            tipo = TipoMovimentacao.SAIDA,
+            descricao = "",
+            lote = "",
+            numeroOrdem = "",
+            sscc = "(00)378989431633758378",
+        )
+        assertEquals("m_saida_1", dupSaida?.id)
+
+        // Aba RETORNO + mesmo SSCC que já saiu -> NÃO é duplicado (permite retorno)
+        val dupRetorno = encontrarMovimentacaoDuplicadaParaLancamento(
+            existentes = existentes,
+            tipo = TipoMovimentacao.RETORNO,
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            numeroOrdem = "18",
+            sscc = "378989431633758378",
+        )
+        assertEquals(null, dupRetorno)
+
+        // Busca de palete conhecido para auto-preencher retorno offline
+        val encontradoParaRetorno = encontrarPaleteConhecidoPorSscc(
+            existentes = existentes,
+            sscc = "(00)378989431633758378",
+            preferenciaTipoOpostoDe = TipoMovimentacao.RETORNO,
+        )
+        assertEquals("m_saida_1", encontradoParaRetorno?.id)
     }
 }

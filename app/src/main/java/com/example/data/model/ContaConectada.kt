@@ -11,10 +11,21 @@ data class ContaConectada(
     val userId: String = "",
     val nome: String = "",
     val email: String = "",
+    val cargo: String = CargoPermissao.USUARIO.code,
     @ServerTimestamp val ultimoAcessoEm: Timestamp? = null,
 ) {
     val resolvedUid: String
         get() = userId.ifBlank { id }
+
+    val resolvedCargo: CargoPermissao
+        get() = if (TurnoLogDefaults.isDevEmail(email)) {
+            CargoPermissao.DEV
+        } else {
+            when (val parsed = CargoPermissao.fromCode(cargo)) {
+                CargoPermissao.DEV -> CargoPermissao.USUARIO
+                CargoPermissao.ADMIN, CargoPermissao.USUARIO -> parsed
+            }
+        }
 }
 
 data class ContaConectadaResumo(
@@ -22,9 +33,18 @@ data class ContaConectadaResumo(
     val nome: String,
     val email: String,
     val registrosCount: Int,
-    val isAdmin: Boolean,
+    val cargo: CargoPermissao = CargoPermissao.USUARIO,
     val isCurrentUser: Boolean,
 ) {
+    val isDev: Boolean
+        get() = cargo == CargoPermissao.DEV
+
+    val isAdmin: Boolean
+        get() = cargo == CargoPermissao.ADMIN
+
+    val canManageOtherAccounts: Boolean
+        get() = cargo.canManageOtherAccounts
+
     val tituloDisplay: String
         get() = when {
             nome.isNotBlank() -> nome
@@ -69,7 +89,7 @@ fun construirResumoContasConectadas(
             nome = nome,
             email = email,
             registrosCount = 0,
-            isAdmin = TurnoLogDefaults.isAdminEmail(email),
+            cargo = conta.resolvedCargo,
             isCurrentUser = uid == currentUserId,
         )
     }
@@ -81,12 +101,17 @@ fun construirResumoContasConectadas(
         val existing = byUid[uid]
         val nome = existing?.nome?.ifBlank { reg.criadoPorNome.trim() } ?: reg.criadoPorNome.trim()
         val email = existing?.email?.ifBlank { reg.criadoPorEmail.trim() } ?: reg.criadoPorEmail.trim()
+        val resolvedCargo = when {
+            TurnoLogDefaults.isDevEmail(email) -> CargoPermissao.DEV
+            existing != null -> existing.cargo
+            else -> CargoPermissao.USUARIO
+        }
         byUid[uid] = ContaConectadaResumo(
             userId = uid,
             nome = nome,
             email = email,
             registrosCount = (existing?.registrosCount ?: 0) + 1,
-            isAdmin = (existing?.isAdmin == true) || TurnoLogDefaults.isAdminEmail(email),
+            cargo = resolvedCargo,
             isCurrentUser = uid == currentUserId,
         )
     }

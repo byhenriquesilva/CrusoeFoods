@@ -173,3 +173,90 @@ fun encontrarMovimentacaoDuplicadaPorChavePalete(
     )
 }
 
+fun normalizeSscc(raw: String): String {
+    val cleaned = raw
+        .replace("\u001D", "")
+        .trim()
+        .uppercase()
+        .removePrefix("(00)")
+        .replace(" ", "")
+        .replace("-", "")
+    if (cleaned.isBlank()) return ""
+
+    val digitsOnly = cleaned.filter { it.isDigit() }
+    if (digitsOnly.length == cleaned.length) {
+        val withoutAi = if (digitsOnly.length == 20 && digitsOnly.startsWith("00")) {
+            digitsOnly.substring(2)
+        } else {
+            digitsOnly
+        }
+        return if (withoutAi.length >= 10) {
+            withoutAi.take(TurnoLogLimits.MAX_SSCC_LENGTH)
+        } else {
+            ""
+        }
+    }
+
+    val alnum = cleaned.filter { it.isLetterOrDigit() }
+    return if (alnum.length >= 10) alnum.take(TurnoLogLimits.MAX_SSCC_LENGTH) else ""
+}
+
+fun isSameSscc(
+    movimentacao: Movimentacao,
+    sscc: String,
+    codigoBarras: String = "",
+): Boolean {
+    val target = normalizeSscc(sscc).ifBlank { normalizeSscc(codigoBarras) }
+    if (target.isBlank()) return false
+    val movSscc = normalizeSscc(movimentacao.sscc)
+    val movBarcode = normalizeSscc(movimentacao.codigoBarras)
+    return movSscc == target || movBarcode == target
+}
+
+fun encontrarMovimentacaoDuplicadaPorSscc(
+    existentes: List<Movimentacao>,
+    sscc: String,
+    codigoBarras: String = "",
+): Movimentacao? {
+    val target = normalizeSscc(sscc).ifBlank { normalizeSscc(codigoBarras) }
+    if (target.isBlank()) return null
+    return existentes.firstOrNull { isSameSscc(it, target) }
+}
+
+fun encontrarMovimentacaoDuplicadaParaLancamento(
+    existentes: List<Movimentacao>,
+    tipo: TipoMovimentacao,
+    descricao: String,
+    lote: String,
+    numeroOrdem: String,
+    sscc: String = "",
+    codigoBarras: String = "",
+): Movimentacao? {
+    val mesmoTipo = existentes.filter { it.tipo == tipo.code }
+    encontrarMovimentacaoDuplicadaPorSscc(mesmoTipo, sscc = sscc, codigoBarras = codigoBarras)
+        ?.let { return it }
+    return encontrarMovimentacaoDuplicadaPorChavePalete(
+        existentes = mesmoTipo,
+        descricao = descricao,
+        lote = lote,
+        numeroOrdem = numeroOrdem,
+    )
+}
+
+fun encontrarPaleteConhecidoPorSscc(
+    existentes: List<Movimentacao>,
+    sscc: String,
+    codigoBarras: String = "",
+    preferenciaTipoOpostoDe: TipoMovimentacao? = null,
+): Movimentacao? {
+    val target = normalizeSscc(sscc).ifBlank { normalizeSscc(codigoBarras) }
+    if (target.isBlank()) return null
+    val matches = existentes.filter { isSameSscc(it, target) }
+    if (matches.isEmpty()) return null
+    if (preferenciaTipoOpostoDe != null) {
+        matches.firstOrNull { it.tipo != preferenciaTipoOpostoDe.code }?.let { return it }
+    }
+    return matches.firstOrNull()
+}
+
+

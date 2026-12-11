@@ -165,12 +165,12 @@
     },
     "SetorCadastrado": {
       "title": "SetorCadastrado",
-      "description": "Setor operacional personalizado cadastrado pelo usuário.",
+      "description": "Setor operacional compartilhado cadastrado para os registros diários.",
       "type": "object",
       "properties": {
         "userId": {
           "type": "string",
-          "description": "UID do usuário autenticado proprietário do setor."
+          "description": "UID do usuário autenticado que cadastrou o setor."
         },
         "nome": {
           "type": "string",
@@ -180,13 +180,18 @@
           "type": "string",
           "format": "date-time",
           "description": "Data e horário de cadastro definidos via FieldValue.serverTimestamp()."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário da última edição definidos via FieldValue.serverTimestamp()."
         }
       },
-      "required": ["userId", "nome", "criadoEm"]
+      "required": ["userId", "nome", "criadoEm", "atualizadoEm"]
     },
     "ContaConectada": {
       "title": "ContaConectada",
-      "description": "Registro da conta Google autenticada para listagem administrativa e filtragem por usuário.",
+      "description": "Registro da conta Google autenticada com tag de permissão (DEV, ADMIN ou USUARIO).",
       "type": "object",
       "properties": {
         "userId": {
@@ -201,13 +206,18 @@
           "type": "string",
           "description": "E-mail da conta autenticada."
         },
+        "cargo": {
+          "type": "string",
+          "enum": ["DEV", "ADMIN", "USUARIO"],
+          "description": "Tag de permissão atribuída exclusivamente pelo usuário DEV (henrysilva1707@gmail.com)."
+        },
         "ultimoAcessoEm": {
           "type": "string",
           "format": "date-time",
           "description": "Data e hora da última conexão registrada."
         }
       },
-      "required": ["userId", "nome", "email", "ultimoAcessoEm"]
+      "required": ["userId", "nome", "email", "cargo", "ultimoAcessoEm"]
     },
     "AtualizacaoConfig": {
       "title": "AtualizacaoConfig",
@@ -220,7 +230,7 @@
         },
         "atualizadoPorEmail": {
           "type": "string",
-          "description": "E-mail do administrador que configurou o repositório."
+          "description": "E-mail do usuário DEV que configurou o repositório."
         },
         "atualizadoEm": {
           "type": "string",
@@ -236,7 +246,7 @@
       "schema": {
         "$ref": "#/entities/RegistroDiario"
       },
-      "description": "Registros diários de operação do usuário (o administrador henrysilva1707@gmail.com possui acesso global via collectionGroup)."
+      "description": "Registros diários de operação do usuário (contas DEV e ADMIN possuem acesso global via collectionGroup)."
     },
     "/users/{userId}/registros_diarios/{registroId}/movimentacoes/{movimentacaoId}": {
       "schema": {
@@ -248,25 +258,31 @@
       "schema": {
         "$ref": "#/entities/ProdutoCatalogo"
       },
-      "description": "Catálogo global de produtos (SKU e nome do item) compartilhado entre contas conectadas."
+      "description": "Catálogo global de produtos (SKU e nome do item) compartilhado entre contas conectadas (DEV, ADMIN e USUÁRIO)."
+    },
+    "/setores/{setorId}": {
+      "schema": {
+        "$ref": "#/entities/SetorCadastrado"
+      },
+      "description": "Setores operacionais globais compartilhados e editáveis por qualquer conta autenticada (DEV, ADMIN e USUÁRIO)."
     },
     "/users/{userId}/setores/{setorId}": {
       "schema": {
         "$ref": "#/entities/SetorCadastrado"
       },
-      "description": "Setores adicionais cadastrados pelo usuário."
+      "description": "Coleção legada por usuário preservada apenas para migração automática para /setores."
     },
     "/contas_conectadas/{userId}": {
       "schema": {
         "$ref": "#/entities/ContaConectada"
       },
-      "description": "Contas conectadas ao aplicativo (listagem exclusiva do administrador)."
+      "description": "Contas conectadas ao aplicativo; listagem para DEV/ADMIN e atribuição de tags exclusiva do DEV (henrysilva1707@gmail.com)."
     },
     "/configuracoes/{configId}": {
       "schema": {
         "$ref": "#/entities/AtualizacaoConfig"
       },
-      "description": "Configurações globais do aplicativo (ex.: atualizacoes), leitura para usuários autenticados e escrita exclusiva do administrador."
+      "description": "Configurações globais do aplicativo (ex.: atualizacoes e setores_seed)."
     }
   }
 }

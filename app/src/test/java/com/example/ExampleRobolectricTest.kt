@@ -1,15 +1,19 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.foundation.layout.Column
@@ -19,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.data.model.CargoPermissao
 import com.example.data.model.ContaConectadaResumo
 import com.example.data.model.Movimentacao
 import com.example.data.model.PalletDetails
@@ -26,10 +31,12 @@ import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
+import com.example.data.model.SetorCadastrado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
 import com.example.data.repository.TurnoLogRepository
+import com.example.data.scanner.ParsedGs1Barcode
 import com.example.data.scanner.parseScannedPalletJson
 import com.example.data.update.AndroidApkDownloader
 import com.example.data.update.ApkDownloader
@@ -51,12 +58,14 @@ import com.example.ui.components.ExcluirRegistroConfirmDialog
 import com.example.ui.components.MovimentacaoDetalheDialog
 import com.example.ui.components.MovimentacaoFormSheet
 import com.example.ui.components.OfflineSyncBanner
+import com.example.ui.components.PalletScannerDialog
 import com.example.ui.components.PeriodoSelectorBar
 import com.example.ui.components.RegistroResumoCard
 import com.example.ui.components.SkuAgrupadoCard
 import com.example.ui.components.UpdateAvailableBanner
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.screens.ContasConectadasContent
+import com.example.ui.screens.GerenciarSetoresContent
 import com.example.ui.screens.ProdutoDetalheSheet
 import com.example.ui.theme.TurnoLogTheme
 import com.example.ui.viewmodel.TurnoLogViewModel
@@ -448,7 +457,7 @@ class ExampleRobolectricTest {
                 nome = "Henry Silva",
                 email = "henrysilva1707@gmail.com",
                 registrosCount = 3,
-                isAdmin = true,
+                cargo = CargoPermissao.DEV,
                 isCurrentUser = true,
             ),
             ContaConectadaResumo(
@@ -456,7 +465,7 @@ class ExampleRobolectricTest {
                 nome = "Alice Pereira",
                 email = "alice@crusoe.com",
                 registrosCount = 2,
-                isAdmin = false,
+                cargo = CargoPermissao.USUARIO,
                 isCurrentUser = false,
             ),
         )
@@ -475,12 +484,17 @@ class ExampleRobolectricTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("contas_conectadas_sheet").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("conta_opcao_todas").assertIsDisplayed()
         composeTestRule.onNodeWithText("Meus registros").assertIsDisplayed()
         composeTestRule.onNodeWithText("Henry Silva", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Alice Pereira").assertIsDisplayed()
         composeTestRule.onNodeWithText("2 registros").assertIsDisplayed()
 
+        composeTestRule.onNodeWithTag("contas_conectadas_list")
+            .performScrollToNode(hasTestTag("conta_opcao_todas"))
+        composeTestRule.onNodeWithTag("conta_opcao_todas").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("contas_conectadas_list")
+            .performScrollToNode(hasTestTag("conta_opcao_uid_alice"))
         composeTestRule.onNodeWithTag("conta_opcao_uid_alice").performClick()
         assertEquals("uid_alice", selectedUid)
         assertTrue(dismissed)
@@ -496,7 +510,7 @@ class ExampleRobolectricTest {
                 nome = "Henry Silva",
                 email = "henrysilva1707@gmail.com",
                 registrosCount = 3,
-                isAdmin = true,
+                cargo = CargoPermissao.DEV,
                 isCurrentUser = true,
             ),
             ContaConectadaResumo(
@@ -504,7 +518,7 @@ class ExampleRobolectricTest {
                 nome = "Alice Pereira",
                 email = "alice@crusoe.com",
                 registrosCount = 2,
-                isAdmin = false,
+                cargo = CargoPermissao.ADMIN,
                 isCurrentUser = false,
             ),
         )
@@ -570,8 +584,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun contaFiltroSelectorCard_exibeContaSelecionadaELimpaFiltro() {
-        var openClicked = false
+    fun contaFiltroSelectorCard_naoAbreContasAoTocarESomenteBotaoFecharLimpaFiltro() {
         var clearClicked = false
         val contas = listOf(
             ContaConectadaResumo(
@@ -579,7 +592,7 @@ class ExampleRobolectricTest {
                 nome = "Alice Pereira",
                 email = "alice@crusoe.com",
                 registrosCount = 2,
-                isAdmin = false,
+                cargo = CargoPermissao.USUARIO,
                 isCurrentUser = false,
             ),
         )
@@ -590,22 +603,20 @@ class ExampleRobolectricTest {
                     contas = contas,
                     selectedContaUserId = "uid_alice",
                     totalRegistros = 5,
-                    onAbrirMenuContas = { openClicked = true },
                     onLimparContaFiltro = { clearClicked = true },
                 )
             }
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("conta_filtro_selector").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("conta_filtro_selector")
+            .assertIsDisplayed()
+            .assertHasNoClickAction()
         composeTestRule.onNodeWithText("Alice Pereira").assertIsDisplayed()
         composeTestRule.onNodeWithText("alice@crusoe.com").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("limpar_conta_filtro_button").performClick()
         assertTrue(clearClicked)
-
-        composeTestRule.onNodeWithTag("conta_filtro_selector").performClick()
-        assertTrue(openClicked)
     }
 
     @Test
@@ -760,30 +771,32 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun atualizacoesGitHubBottomSheet_adminSalvaRepositorioGithub() {
-        var savedRepoInput: String? = null
+    fun atualizacoesGitHubBottomSheet_ocultaConfiguracaoDeRepositorioParaTodos() {
+        var checkedNow = false
 
         composeTestRule.setContent {
             TurnoLogTheme {
                 AtualizacoesGitHubBottomSheet(
                     updateState = UpdateCheckUiState(
-                        repoSlug = "",
-                        currentVersion = "1.0",
+                        repoSlug = "byhenriquesilva/CrusoeFoods",
+                        currentVersion = "1.1.9",
                     ),
                     isAdmin = true,
                     onDismiss = {},
-                    onVerificarAgora = {},
+                    onVerificarAgora = { checkedNow = true },
                     onBaixarAtualizacao = {},
                     onCancelarDownload = {},
-                    onSalvarRepositorioGithub = { savedRepoInput = it },
+                    onSalvarRepositorioGithub = {},
                 )
             }
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("atualizacoes_github_sheet").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("github_repo_input").performTextInput("https://github.com/henry/crusoe")
-        composeTestRule.onNodeWithTag("salvar_github_repo_button").performScrollTo().performClick()
-        assertEquals("https://github.com/henry/crusoe", savedRepoInput)
+        composeTestRule.onNodeWithTag("github_repo_input").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("salvar_github_repo_button").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Repositório de Releases (GitHub)").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("verificar_atualizacao_button").assertIsDisplayed().performClick()
+        assertTrue(checkedNow)
     }
 
     @Test
@@ -1438,7 +1451,7 @@ class ExampleRobolectricTest {
                     isScanning = scanningState,
                     scanError = null,
                     onClearError = {},
-                    onBitmapCaptured = {},
+                    onBitmapCaptured = { _, _ -> },
                     onDismiss = {},
                 )
             }
@@ -1628,5 +1641,207 @@ class ExampleRobolectricTest {
         // Reabertura subsequente preserva o token verificado de harness
         val subsequent = com.example.auth.configureAppCheck(context, null)
         assertEquals(com.example.auth.AppCheckInstalledProvider.DEBUG_HARNESS, subsequent)
+    }
+
+    @Test
+    fun contasConectadasContent_somenteDevAlteraTagsDePermissao() {
+        var canEditRoles by mutableStateOf(true)
+        var alteredTargetUid: String? = null
+        var alteredCargo: CargoPermissao? = null
+        val contas = listOf(
+            ContaConectadaResumo(
+                userId = "uid_dev",
+                nome = "Henry Silva",
+                email = "henrysilva1707@gmail.com",
+                registrosCount = 4,
+                cargo = CargoPermissao.DEV,
+                isCurrentUser = true,
+            ),
+            ContaConectadaResumo(
+                userId = "uid_bob",
+                nome = "Bob Souza",
+                email = "bob@crusoe.com",
+                registrosCount = 1,
+                cargo = CargoPermissao.USUARIO,
+                isCurrentUser = false,
+            ),
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                ContasConectadasContent(
+                    contas = contas,
+                    selectedContaUserId = "uid_dev",
+                    totalRegistros = 5,
+                    canEditRoles = canEditRoles,
+                    onNavigateBack = {},
+                    onSelecionarConta = {},
+                    onAlterarCargo = { conta, cargo ->
+                        alteredTargetUid = conta.userId
+                        alteredCargo = cargo
+                    },
+                    onVoltarParaMeusRegistros = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("DEV").assertIsDisplayed()
+        composeTestRule.onNodeWithText("USUÁRIO").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("editar_cargo_uid_dev").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("editar_cargo_uid_bob").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("cargo_option_admin_uid_bob").assertIsDisplayed().performClick()
+
+        assertEquals("uid_bob", alteredTargetUid)
+        assertEquals(CargoPermissao.ADMIN, alteredCargo)
+
+        // Quando não é DEV (ex.: ADMIN), botão de editar tags não aparece
+        canEditRoles = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("editar_cargo_uid_bob").assertDoesNotExist()
+    }
+
+    @Test
+    fun gerenciarSetoresContent_permiteAdicionarEditarEExcluirSetores() {
+        var addedNome: String? = null
+        var editedPair: Pair<String, String>? = null
+        var deletedId: String? = null
+        val setores = listOf(
+            SetorCadastrado(id = "s_coz", userId = "uid_1", nome = "Cozinha"),
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                GerenciarSetoresContent(
+                    setores = setores,
+                    actionError = null,
+                    onAdicionarSetor = { nome, onDone ->
+                        addedNome = nome
+                        onDone()
+                    },
+                    onEditarSetor = { id, novoNome, onDone ->
+                        editedPair = id to novoNome
+                        onDone()
+                    },
+                    onExcluirSetor = { id -> deletedId = id },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("novo_setor_input").performTextInput("Expedição")
+        composeTestRule.onNodeWithTag("adicionar_setor_button").performClick()
+        assertEquals("Expedição", addedNome)
+
+        composeTestRule.onNodeWithTag("editar_setor_s_coz").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("editar_setor_input").performTextClearance()
+        composeTestRule.onNodeWithTag("editar_setor_input").performTextInput("Cozinha Industrial")
+        composeTestRule.onNodeWithTag("salvar_editar_setor_button").performClick()
+        assertEquals("s_coz" to "Cozinha Industrial", editedPair)
+
+        composeTestRule.onNodeWithTag("excluir_setor_s_coz").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirmar_excluir_setor_button").performClick()
+        assertEquals("s_coz", deletedId)
+    }
+
+    @Test
+    fun palletScannerDialog_exibeAlertaDeSsccDuplicadoNoMesmoTipo() {
+        val existingSaida = Movimentacao(
+            id = "m_dup",
+            tipo = TipoMovimentacao.SAIDA.code,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            sscc = "378989431633758378",
+        )
+        val detected = ParsedGs1Barcode(
+            rawValue = "(00)378989431633758378",
+            displayCode = "(00)378989431633758378",
+            sscc = "378989431633758378",
+            formatLabel = "GS1-128",
+            isGs1Format = true,
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                PalletScannerDialog(
+                    selectedTab = TipoMovimentacao.SAIDA,
+                    onSelectTab = {},
+                    isScanning = false,
+                    scanError = null,
+                    movimentacoesMesmoTipo = listOf(existingSaida),
+                    movimentacoesConhecidas = listOf(existingSaida),
+                    isOnline = false,
+                    initialDetectedBarcode = detected,
+                    onClearError = {},
+                    onBitmapCaptured = { _, _ -> },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("scanner_offline_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_sscc_duplicado_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("SSCC já lançado em SAÍDAS").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_sscc_match_card").assertDoesNotExist()
+    }
+
+    @Test
+    fun palletScannerDialog_exibeMatchDeRetornoOfflineEPermiteSalvarEmUmToque() {
+        var quickSavedSscc: String? = null
+        var matchedId: String? = null
+        val shippedSaida = Movimentacao(
+            id = "m_saida_origem",
+            tipo = TipoMovimentacao.SAIDA.code,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            sscc = "378989431633758378",
+        )
+        val detected = ParsedGs1Barcode(
+            rawValue = "(00)378989431633758378",
+            displayCode = "(00)378989431633758378",
+            sscc = "378989431633758378",
+            formatLabel = "GS1-128",
+            isGs1Format = true,
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                PalletScannerDialog(
+                    selectedTab = TipoMovimentacao.RETORNO,
+                    onSelectTab = {},
+                    isScanning = false,
+                    scanError = null,
+                    movimentacoesMesmoTipo = emptyList(),
+                    movimentacoesConhecidas = listOf(shippedSaida),
+                    isOnline = false,
+                    initialDetectedBarcode = detected,
+                    onClearError = {},
+                    onBitmapCaptured = { _, _ -> },
+                    onQuickSaveFromBarcode = { barcode, matched ->
+                        quickSavedSscc = barcode.sscc
+                        matchedId = matched?.id
+                    },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("scanner_sscc_match_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Palete encontrado • Retorno rápido offline").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("usar_palete_sscc_button").assertIsDisplayed().performClick()
+
+        assertEquals("378989431633758378", quickSavedSscc)
+        assertEquals("m_saida_origem", matchedId)
     }
 }

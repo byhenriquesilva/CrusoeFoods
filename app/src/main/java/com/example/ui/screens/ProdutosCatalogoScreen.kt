@@ -79,6 +79,7 @@ fun ProdutosCatalogoScreen(
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var showFormSheet by remember { mutableStateOf(false) }
@@ -128,7 +129,7 @@ fun ProdutosCatalogoScreen(
         val selecionado = produtoSelecionado!!
         ProdutoDetalheSheet(
             produto = selecionado,
-            isAdmin = viewModel.isAdmin,
+            isAdmin = canManageOtherAccounts,
             onDismiss = { produtoSelecionado = null },
             onEditar = {
                 produtoSelecionado = null
@@ -145,7 +146,7 @@ fun ProdutosCatalogoScreen(
     if (showFormSheet || produtoParaEditar != null) {
         ProdutoFormSheet(
             produtoExistente = produtoParaEditar,
-            isAdmin = viewModel.isAdmin,
+            isAdmin = canManageOtherAccounts,
             isSubmitting = isSubmitting,
             serverError = actionError,
             onDismiss = {

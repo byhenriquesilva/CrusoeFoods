@@ -27,14 +27,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.CargoPermissao
 import com.example.data.model.ContaConectadaResumo
 import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.normalizarTextoBusca
@@ -50,6 +55,7 @@ import com.example.ui.components.ContaSelectorItemCard
 import com.example.ui.components.TodasContasOptionCard
 import com.example.ui.viewmodel.TurnoLogViewModel
 import com.example.ui.viewmodel.UiState
+import kotlinx.coroutines.launch
 
 @Composable
 fun ContasConectadasScreen(
@@ -59,16 +65,50 @@ fun ContasConectadasScreen(
     val contas by viewModel.contasConectadas.collectAsStateWithLifecycle()
     val selectedContaUserId by viewModel.selectedContaUserId.collectAsStateWithLifecycle()
     val registrosState by viewModel.registrosResumoState.collectAsStateWithLifecycle()
+    val currentCargo by viewModel.currentCargo.collectAsStateWithLifecycle()
+    val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
+    val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val totalRegistros = (registrosState as? UiState.Success)?.data?.size ?: 0
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(canManageOtherAccounts) {
+        if (!canManageOtherAccounts) {
+            onNavigateBack()
+        }
+    }
+
+    LaunchedEffect(actionError) {
+        val err = actionError
+        if (!err.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(err)
+            viewModel.clearActionError()
+        }
+    }
 
     ContasConectadasContent(
         contas = contas,
         selectedContaUserId = selectedContaUserId,
         totalRegistros = totalRegistros,
+        canEditRoles = currentCargo.canEditRoleTags,
+        snackbarHostState = snackbarHostState,
         onNavigateBack = onNavigateBack,
         onSelecionarConta = { uid ->
             viewModel.selecionarContaFiltro(uid)
             onNavigateBack()
+        },
+        onAlterarCargo = { conta, novoCargo ->
+            viewModel.atualizarCargoConta(
+                targetUserId = conta.userId,
+                novoCargo = novoCargo,
+                onSuccess = {
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            "Permissão de ${conta.tituloDisplay} alterada para ${novoCargo.label}."
+                        )
+                    }
+                },
+            )
         },
         onVoltarParaMeusRegistros = {
             viewModel.voltarParaMeusRegistros()
@@ -83,8 +123,11 @@ fun ContasConectadasContent(
     contas: List<ContaConectadaResumo>,
     selectedContaUserId: String?,
     totalRegistros: Int,
+    canEditRoles: Boolean = false,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onNavigateBack: () -> Unit,
     onSelecionarConta: (String?) -> Unit,
+    onAlterarCargo: (ContaConectadaResumo, CargoPermissao) -> Unit = { _, _ -> },
     onVoltarParaMeusRegistros: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -112,6 +155,7 @@ fun ContasConectadasContent(
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -123,7 +167,11 @@ fun ContasConectadasContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Escolha qual conta visualizar",
+                            text = if (canEditRoles) {
+                                "Escolha qual conta visualizar ou gerencie as tags"
+                            } else {
+                                "Escolha qual conta visualizar"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -203,6 +251,7 @@ fun ContasConectadasContent(
                             ContaSelectorItemCard(
                                 conta = minhaConta,
                                 isSelected = selectedContaUserId == minhaConta.userId,
+                                canEditRole = false,
                                 onClick = { onSelecionarConta(minhaConta.userId) },
                             )
                         }
@@ -224,6 +273,8 @@ fun ContasConectadasContent(
                             ContaSelectorItemCard(
                                 conta = conta,
                                 isSelected = selectedContaUserId == conta.userId,
+                                canEditRole = canEditRoles,
+                                onAlterarCargo = { novoCargo -> onAlterarCargo(conta, novoCargo) },
                                 onClick = { onSelecionarConta(conta.userId) },
                             )
                         }

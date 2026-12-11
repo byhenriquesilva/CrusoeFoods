@@ -52,6 +52,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,12 +91,21 @@ fun CriarRegistroScreen(
 
     var dataReferencia by remember { mutableStateOf(todayIsoDate()) }
     var turnoSelecionado by remember { mutableStateOf(TurnoLogDefaults.turnos.first()) }
-    var setorSelecionado by remember { mutableStateOf(TurnoLogDefaults.setoresPadrao.first()) }
+    var setorSelecionado by remember { mutableStateOf(setoresDisponiveis.firstOrNull().orEmpty()) }
     var usarOutroSetor by remember { mutableStateOf(false) }
     var outroSetorTexto by remember { mutableStateOf("") }
     var salvarNovoSetor by remember { mutableStateOf(true) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(setoresDisponiveis) {
+        if (setoresDisponiveis.isEmpty()) {
+            setorSelecionado = ""
+            usarOutroSetor = true
+        } else if (setorSelecionado.isBlank() || setorSelecionado !in setoresDisponiveis) {
+            setorSelecionado = setoresDisponiveis.first()
+        }
+    }
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(

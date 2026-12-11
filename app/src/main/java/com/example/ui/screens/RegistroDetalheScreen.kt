@@ -125,6 +125,7 @@ fun RegistroDetalheScreen(
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+    val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -140,7 +141,14 @@ fun RegistroDetalheScreen(
     var showFormSheet by remember { mutableStateOf(false) }
     var scannedDraftParaRevisar by remember { mutableStateOf<Movimentacao?>(null) }
     var showScannerDialog by remember { mutableStateOf(false) }
+    var historicoMovsLocais by remember { mutableStateOf<List<Movimentacao>>(emptyList()) }
     var movimentacaoParaVisualizar by remember { mutableStateOf<Movimentacao?>(null) }
+
+    LaunchedEffect(showScannerDialog, registroId) {
+        if (showScannerDialog) {
+            historicoMovsLocais = viewModel.carregarHistoricoMovimentacoesLocais(excludeRegistroId = registroId)
+        }
+    }
     var movimentacaoParaEditar by remember { mutableStateOf<Movimentacao?>(null) }
     var movimentacaoParaExcluir by remember { mutableStateOf<Movimentacao?>(null) }
     var showRegistroMenu by remember { mutableStateOf(false) }
@@ -424,7 +432,7 @@ fun RegistroDetalheScreen(
                                 ExcluirRegistroConfirmDialog(
                                     resumo = resumoAtual,
                                     isSubmitting = isSubmitting,
-                                    showCreator = viewModel.isAdmin,
+                                    showCreator = canManageOtherAccounts,
                                     onDismiss = { showExcluirRegistroDialog = false },
                                     onConfirmDelete = {
                                         viewModel.excluirRegistroDiarioCompleto(
@@ -515,19 +523,36 @@ fun RegistroDetalheScreen(
                             }
 
                             if (showScannerDialog) {
+                                val movsDoDia = remember(data.saidas, data.retornos) {
+                                    data.saidas + data.retornos
+                                }
+                                val movsMesmoTipo = if (selectedTab == TipoMovimentacao.SAIDA) {
+                                    data.saidas
+                                } else {
+                                    data.retornos
+                                }
+                                val movsConhecidas = remember(movsDoDia, historicoMovsLocais) {
+                                    movsDoDia + historicoMovsLocais
+                                }
+
                                 PalletScannerDialog(
                                     selectedTab = selectedTab,
                                     onSelectTab = { selectedTab = it },
                                     isScanning = isScanningPallet,
                                     scanError = scanError,
+                                    movimentacoesMesmoTipo = movsMesmoTipo,
+                                    movimentacoesConhecidas = movsConhecidas,
+                                    catalogoProdutos = catalogoProdutos,
+                                    isOnline = isOnline,
                                     onClearError = { viewModel.clearScanError() },
-                                    onBitmapCaptured = { bitmap ->
+                                    onBitmapCaptured = { bitmap, liveBarcode ->
                                         viewModel.escanearESalvarFolhaPalete(
                                             registroDiarioId = registroId,
                                             tipo = selectedTab,
                                             bitmap = bitmap,
                                             ownerUserId = activeOwnerUid,
-                                            movimentacoesExistentes = data.saidas + data.retornos,
+                                            movimentacoesExistentes = movsDoDia,
+                                            liveBarcode = liveBarcode,
                                             onAutoSaved = { skuSalvo, qtdSalva ->
                                                 showScannerDialog = false
                                                 scope.launch {
@@ -536,6 +561,45 @@ fun RegistroDetalheScreen(
                                                     )
                                                 }
                                             },
+                                            onNeedsReview = { draft ->
+                                                showScannerDialog = false
+                                                scannedDraftParaRevisar = draft
+                                            },
+                                        )
+                                    },
+                                    onQuickSaveFromBarcode = { barcode, matched ->
+                                        viewModel.registrarPaletePorCodigoBarras(
+                                            registroDiarioId = registroId,
+                                            tipo = selectedTab,
+                                            barcode = barcode,
+                                            matchedKnownMovimentacao = matched,
+                                            ownerUserId = activeOwnerUid,
+                                            movimentacoesExistentes = movsDoDia,
+                                            forceReviewOnly = false,
+                                            onAutoSaved = { skuSalvo, qtdSalva ->
+                                                showScannerDialog = false
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "Palete SKU $skuSalvo salvo via SSCC (${formatCount(qtdSalva)} un)."
+                                                    )
+                                                }
+                                            },
+                                            onNeedsReview = { draft ->
+                                                showScannerDialog = false
+                                                scannedDraftParaRevisar = draft
+                                            },
+                                        )
+                                    },
+                                    onReviewFromBarcode = { barcode, matched ->
+                                        viewModel.registrarPaletePorCodigoBarras(
+                                            registroDiarioId = registroId,
+                                            tipo = selectedTab,
+                                            barcode = barcode,
+                                            matchedKnownMovimentacao = matched,
+                                            ownerUserId = activeOwnerUid,
+                                            movimentacoesExistentes = movsDoDia,
+                                            forceReviewOnly = true,
+                                            onAutoSaved = { _, _ -> showScannerDialog = false },
                                             onNeedsReview = { draft ->
                                                 showScannerDialog = false
                                                 scannedDraftParaRevisar = draft
@@ -619,7 +683,7 @@ fun RegistroDetalheScreen(
                             // Compact minimalist header: Data, Turno, Setor (+ Conta for Admin)
                             MinimalRegistroHeader(
                                 registro = data.registro,
-                                showCreator = viewModel.isAdmin,
+                                showCreator = canManageOtherAccounts,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                             )
 

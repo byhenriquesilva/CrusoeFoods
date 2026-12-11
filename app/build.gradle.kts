@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.turnolog.vxrpkq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 5
-    versionName = "1.1.8"
+    versionCode = 6
+    versionName = "1.1.9"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -118,6 +118,8 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.mlkit.barcode.scanning)
+  implementation(libs.mlkit.text.recognition)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

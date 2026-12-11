@@ -7,13 +7,17 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -38,13 +42,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -52,10 +53,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +80,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +101,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -102,22 +109,35 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.model.Movimentacao
+import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.TipoMovimentacao
+import com.example.data.model.encontrarMovimentacaoDuplicadaParaLancamento
+import com.example.data.model.encontrarPaleteConhecidoPorSscc
+import com.example.data.scanner.OfflineMlKitScanner
+import com.example.data.scanner.ParsedGs1Barcode
+import com.example.data.scanner.ScannedPalletData
 import com.example.data.scanner.decodeBitmapSafelyFromUri
+import com.example.data.scanner.mergeScannedPalletWithHints
 import com.example.data.scanner.prepareBitmapForAnalysis
 import com.example.data.scanner.rotateBitmapIfNeeded
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSemanticColors
+import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 
 private const val TAG = "PalletScannerDialog"
 private const val INSTANT_PREVIEW_FALLBACK_DELAY_MS = 900L
+private const val LIVE_BARCODE_THROTTLE_MS = 160L
 
 @Composable
 fun PalletScannerDialog(
@@ -125,8 +145,15 @@ fun PalletScannerDialog(
     onSelectTab: (TipoMovimentacao) -> Unit,
     isScanning: Boolean,
     scanError: String?,
+    movimentacoesMesmoTipo: List<Movimentacao> = emptyList(),
+    movimentacoesConhecidas: List<Movimentacao> = emptyList(),
+    catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
+    isOnline: Boolean = true,
+    initialDetectedBarcode: ParsedGs1Barcode? = null,
     onClearError: () -> Unit,
-    onBitmapCaptured: (Bitmap) -> Unit,
+    onBitmapCaptured: (Bitmap, ParsedGs1Barcode?) -> Unit,
+    onQuickSaveFromBarcode: (ParsedGs1Barcode, Movimentacao?) -> Unit = { _, _ -> },
+    onReviewFromBarcode: (ParsedGs1Barcode, Movimentacao?) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -155,8 +182,55 @@ fun PalletScannerDialog(
     var cameraControlRef by remember { mutableStateOf<Camera?>(null) }
     var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var detectedBarcode by remember { mutableStateOf(initialDetectedBarcode) }
     val shutterFlashAlpha = remember { Animatable(0f) }
     val isBusy = isCapturingPhoto || isScanning
+    val isBusyState by rememberUpdatedState(isBusy)
+
+    val duplicateBySscc = remember(detectedBarcode, selectedTab, movimentacoesMesmoTipo) {
+        val barcode = detectedBarcode ?: return@remember null
+        encontrarMovimentacaoDuplicadaParaLancamento(
+            existentes = movimentacoesMesmoTipo,
+            tipo = selectedTab,
+            descricao = "",
+            lote = "",
+            numeroOrdem = "",
+            sscc = barcode.sscc,
+            codigoBarras = barcode.displayCode,
+        )
+    }
+
+    val matchedKnownPallet = remember(
+        detectedBarcode,
+        selectedTab,
+        duplicateBySscc,
+        movimentacoesConhecidas,
+    ) {
+        if (duplicateBySscc != null) return@remember null
+        val barcode = detectedBarcode ?: return@remember null
+        encontrarPaleteConhecidoPorSscc(
+            existentes = movimentacoesConhecidas,
+            sscc = barcode.sscc,
+            codigoBarras = barcode.displayCode,
+            preferenciaTipoOpostoDe = selectedTab,
+        )
+    }
+
+    val gs1CompletePreview = remember(
+        detectedBarcode,
+        duplicateBySscc,
+        matchedKnownPallet,
+        catalogoProdutos,
+    ) {
+        if (duplicateBySscc != null || matchedKnownPallet != null) return@remember null
+        val barcode = detectedBarcode ?: return@remember null
+        val merged = mergeScannedPalletWithHints(
+            base = ScannedPalletData(),
+            barcode = barcode,
+            catalogoProdutos = catalogoProdutos,
+        )
+        merged.takeIf { it.hasRequiredFields() }
+    }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -184,7 +258,7 @@ fun PalletScannerDialog(
                     }
                     if (decoded != null) {
                         capturedPreviewBitmap = decoded
-                        onBitmapCaptured(decoded)
+                        onBitmapCaptured(decoded, detectedBarcode)
                     }
                 } finally {
                     isCapturingPhoto = false
@@ -209,7 +283,7 @@ fun PalletScannerDialog(
                     file.delete()
                     if (decoded != null) {
                         capturedPreviewBitmap = decoded
-                        onBitmapCaptured(decoded)
+                        onBitmapCaptured(decoded, detectedBarcode)
                     }
                 } finally {
                     isCapturingPhoto = false
@@ -256,7 +330,6 @@ fun PalletScannerDialog(
                 .background(Color(0xFF0B1018))
                 .testTag("pallet_scanner_dialog"),
         ) {
-            // Camera preview OR captured preview OR permission fallback
             val previewBmp = capturedPreviewBitmap
             if (previewBmp != null) {
                 Image(
@@ -268,6 +341,21 @@ fun PalletScannerDialog(
             } else if (hasCameraPermission && cameraAvailable) {
                 CameraXPreviewLayer(
                     flashEnabled = flashEnabled,
+                    onBarcodeDetected = { parsed ->
+                        if (isBusyState) return@CameraXPreviewLayer
+                        val previousKey = detectedBarcode?.sscc?.ifBlank { detectedBarcode?.displayCode }
+                        val nextKey = parsed.sscc.ifBlank { parsed.displayCode }
+                        val isNew = nextKey.isNotBlank() && nextKey != previousKey
+                        if (isNew || detectedBarcode == null) {
+                            detectedBarcode = OfflineMlKitScanner.mergeBarcodeCandidates(
+                                primary = parsed,
+                                secondary = detectedBarcode,
+                            )
+                            if (isNew) {
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                        }
+                    },
                     onCameraReady = { cam, capture, pv ->
                         cameraControlRef = cam
                         imageCaptureRef = capture
@@ -309,6 +397,7 @@ fun PalletScannerDialog(
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -327,13 +416,34 @@ fun PalletScannerDialog(
                         )
                     }
 
-                    Text(
-                        text = "Escanear Folha de Palete",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = Color.White,
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Escanear Folha de Palete",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Color.White,
+                        )
+                        if (!isOnline) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.testTag("scanner_offline_badge"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudOff,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFBBF24),
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "Modo Offline • SSCC e OCR local",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFFDE68A),
+                                )
+                            }
+                        }
+                    }
 
                     if (hasCameraPermission && cameraAvailable && cameraControlRef?.cameraInfo?.hasFlashUnit() == true) {
                         IconButton(
@@ -395,17 +505,37 @@ fun PalletScannerDialog(
                 }
             }
 
-            // Bottom action bar & error feedback
+            // Bottom action bar, live barcode card & error feedback
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .background(Color.Black.copy(alpha = 0.68f))
+                    .background(Color.Black.copy(alpha = 0.72f))
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val activeBarcode = detectedBarcode
+                if (activeBarcode != null && !isBusy) {
+                    LiveBarcodeBanner(
+                        barcode = activeBarcode,
+                        selectedTab = selectedTab,
+                        duplicateMovement = duplicateBySscc,
+                        matchedMovement = matchedKnownPallet,
+                        gs1CompletePreview = gs1CompletePreview,
+                        onQuickSave = {
+                            onClearError()
+                            onQuickSaveFromBarcode(activeBarcode, matchedKnownPallet)
+                        },
+                        onReview = {
+                            onClearError()
+                            onReviewFromBarcode(activeBarcode, matchedKnownPallet)
+                        },
+                        onDismissBarcode = { detectedBarcode = null },
+                    )
+                }
+
                 if (scanError != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -436,9 +566,13 @@ fun PalletScannerDialog(
                     }
                 }
 
-                if (!isBusy) {
+                if (!isBusy && activeBarcode == null) {
                     Text(
-                        text = "Enquadre toda a tabela e o código de barras com boa iluminação",
+                        text = if (isOnline) {
+                            "Aponte para o código de barras SSCC ou enquadre a folha inteira"
+                        } else {
+                            "Offline: aponte para o SSCC para validar na hora ou capture a folha via OCR"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.85f),
                         textAlign = TextAlign.Center,
@@ -450,7 +584,6 @@ fun PalletScannerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    // Pick from gallery (Play Policy zero-permission Photo Picker)
                     OutlinedButton(
                         onClick = {
                             galleryLauncher.launch(
@@ -471,7 +604,6 @@ fun PalletScannerDialog(
                         Text("Galeria")
                     }
 
-                    // Primary capture shutter button
                     Button(
                         onClick = {
                             if (isBusy) return@Button
@@ -503,7 +635,7 @@ fun PalletScannerDialog(
                                         val scaled = withContext(Dispatchers.Default) {
                                             prepareBitmapForAnalysis(instantSnapshot)
                                         }
-                                        onBitmapCaptured(scaled)
+                                        onBitmapCaptured(scaled, detectedBarcode)
                                         isCapturingPhoto = false
                                     }
                                 }
@@ -515,7 +647,7 @@ fun PalletScannerDialog(
                                         fallbackJob.cancel()
                                         if (dispatched.compareAndSet(false, true)) {
                                             capturedPreviewBitmap = bmp
-                                            onBitmapCaptured(bmp)
+                                            onBitmapCaptured(bmp, detectedBarcode)
                                             isCapturingPhoto = false
                                         } else if (bmp !== instantSnapshot && !bmp.isRecycled) {
                                             bmp.recycle()
@@ -533,7 +665,7 @@ fun PalletScannerDialog(
                                                 val scaled = withContext(Dispatchers.Default) {
                                                     prepareBitmapForAnalysis(instantSnapshot)
                                                 }
-                                                onBitmapCaptured(scaled)
+                                                onBitmapCaptured(scaled, detectedBarcode)
                                                 isCapturingPhoto = false
                                             }
                                         } else if (dispatched.compareAndSet(false, true)) {
@@ -565,7 +697,6 @@ fun PalletScannerDialog(
                         )
                     }
 
-                    // System camera fallback button
                     OutlinedButton(
                         onClick = { launchSystemCamera() },
                         enabled = !isBusy,
@@ -584,7 +715,6 @@ fun PalletScannerDialog(
                 }
             }
 
-            // Instant shutter flash feedback
             if (shutterFlashAlpha.value > 0.01f) {
                 Box(
                     modifier = Modifier
@@ -593,7 +723,6 @@ fun PalletScannerDialog(
                 )
             }
 
-            // Immediate confirmation & processing loading overlay (shown at 0ms on tap)
             if (isBusy) {
                 Box(
                     modifier = Modifier
@@ -618,6 +747,8 @@ fun PalletScannerDialog(
                             Text(
                                 text = if (isCapturingPhoto && !isScanning) {
                                     "Foto capturada! Lendo folha..."
+                                } else if (!isOnline) {
+                                    "Lendo offline (Barcode + OCR)..."
                                 } else {
                                     "Identificando dados da folha..."
                                 },
@@ -632,6 +763,277 @@ fun PalletScannerDialog(
                                 textAlign = TextAlign.Center,
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveBarcodeBanner(
+    barcode: ParsedGs1Barcode,
+    selectedTab: TipoMovimentacao,
+    duplicateMovement: Movimentacao?,
+    matchedMovement: Movimentacao?,
+    gs1CompletePreview: ScannedPalletData?,
+    onQuickSave: () -> Unit,
+    onReview: () -> Unit,
+    onDismissBarcode: () -> Unit,
+) {
+    val ssccDisplay = barcode.sscc.ifBlank { barcode.displayCode }
+
+    when {
+        duplicateMovement != null -> {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scanner_sscc_duplicado_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "SSCC já lançado em ${selectedTab.tabLabel}",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Text(
+                            text = "SSCC $ssccDisplay • SKU ${duplicateMovement.sku} • Lote ${duplicateMovement.lote.ifBlank { "Sem lote" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onDismissBarcode) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Limpar código detectado",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        matchedMovement != null -> {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scanner_sscc_match_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (selectedTab == TipoMovimentacao.RETORNO) {
+                                    "Palete encontrado • Retorno rápido offline"
+                                } else {
+                                    "Palete encontrado pelo SSCC"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                text = "SKU ${matchedMovement.sku} • ${matchedMovement.descricao}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Lote ${matchedMovement.lote.ifBlank { "Sem lote" }} • ${formatCount(matchedMovement.quantidade)} un • SSCC $ssccDisplay",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = onDismissBarcode) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Limpar código detectado",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onReview,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("revisar_palete_sscc_button"),
+                        ) {
+                            Text("Revisar")
+                        }
+                        Button(
+                            onClick = onQuickSave,
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("usar_palete_sscc_button"),
+                        ) {
+                            Text("Salvar agora")
+                        }
+                    }
+                }
+            }
+        }
+
+        gs1CompletePreview != null -> {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scanner_sscc_match_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.QrCodeScanner,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "GS1-128 completo lido offline",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                text = "SKU ${gs1CompletePreview.referencia} • ${gs1CompletePreview.descricao}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Lote ${gs1CompletePreview.lote.ifBlank { "Sem lote" }} • ${formatCount(gs1CompletePreview.quantidade)} un • SSCC $ssccDisplay",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = onDismissBarcode) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Limpar código detectado",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onReview,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("revisar_palete_sscc_button"),
+                        ) {
+                            Text("Revisar")
+                        }
+                        Button(
+                            onClick = onQuickSave,
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("usar_palete_sscc_button"),
+                        ) {
+                            Text("Salvar agora")
+                        }
+                    }
+                }
+            }
+        }
+
+        else -> {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scanner_sscc_detectado_pill"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.QrCodeScanner,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${barcode.formatLabel.ifBlank { "Código" }}: $ssccDisplay",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "SSCC validado! Capture a folha para preencher SKU, lote e qtd.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onDismissBarcode) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Limpar código detectado",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -680,14 +1082,17 @@ private fun ScannerLaserSweepOverlay(accentColor: Color) {
     }
 }
 
+@OptIn(ExperimentalGetImage::class)
 @Composable
 private fun CameraXPreviewLayer(
     flashEnabled: Boolean,
+    onBarcodeDetected: (ParsedGs1Barcode) -> Unit,
     onCameraReady: (Camera, ImageCapture, PreviewView) -> Unit,
     onCameraError: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val onBarcodeState by rememberUpdatedState(onBarcodeDetected)
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -697,6 +1102,10 @@ private fun CameraXPreviewLayer(
     DisposableEffect(lifecycleOwner) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
+        val analysisExecutor = Executors.newSingleThreadExecutor()
+        val barcodeScanner = OfflineMlKitScanner.createLiveBarcodeScanner()
+        val isProcessingFrame = AtomicBoolean(false)
+        val lastAnalysisAtMs = AtomicLong(0L)
         var boundProvider: ProcessCameraProvider? = null
 
         val listener = Runnable {
@@ -720,6 +1129,39 @@ private fun CameraXPreviewLayer(
                     .setResolutionSelector(resolutionSelector)
                     .build()
 
+                val imageAnalysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(resolutionSelector)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+
+                imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                    val now = SystemClock.elapsedRealtime()
+                    val mediaImage = imageProxy.image
+                    if (mediaImage == null ||
+                        now - lastAnalysisAtMs.get() < LIVE_BARCODE_THROTTLE_MS ||
+                        !isProcessingFrame.compareAndSet(false, true)
+                    ) {
+                        imageProxy.close()
+                        return@setAnalyzer
+                    }
+                    lastAnalysisAtMs.set(now)
+                    val inputImage = InputImage.fromMediaImage(
+                        mediaImage,
+                        imageProxy.imageInfo.rotationDegrees,
+                    )
+                    barcodeScanner.process(inputImage)
+                        .addOnSuccessListener { barcodes ->
+                            val parsed = OfflineMlKitScanner.selectBestGs1Barcode(barcodes)
+                            if (parsed != null) {
+                                mainExecutor.execute { onBarcodeState(parsed) }
+                            }
+                        }
+                        .addOnCompleteListener {
+                            isProcessingFrame.set(false)
+                            imageProxy.close()
+                        }
+                }
+
                 val selector = when {
                     cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) ->
                         CameraSelector.DEFAULT_BACK_CAMERA
@@ -734,6 +1176,7 @@ private fun CameraXPreviewLayer(
                     selector,
                     preview,
                     imageCapture,
+                    imageAnalysis,
                 )
                 camera.cameraControl.enableTorch(flashEnabled)
                 onCameraReady(camera, imageCapture, previewView)
@@ -747,6 +1190,8 @@ private fun CameraXPreviewLayer(
 
         onDispose {
             runCatching { boundProvider?.unbindAll() }
+            runCatching { barcodeScanner.close() }
+            runCatching { analysisExecutor.shutdown() }
         }
     }
 
@@ -764,9 +1209,9 @@ private fun ScannerViewfinderOverlay(accentColor: Color) {
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
     ) {
         val boxWidth = size.width * 0.86f
-        val boxHeight = size.height * 0.48f
+        val boxHeight = size.height * 0.44f
         val left = (size.width - boxWidth) / 2f
-        val top = (size.height - boxHeight) / 2f
+        val top = (size.height - boxHeight) / 2f - 16.dp.toPx()
 
         drawRect(color = Color.Black.copy(alpha = 0.45f))
         drawRoundRect(
@@ -822,7 +1267,7 @@ private fun PermissionOrFallbackCard(
             )
             Text(
                 text = if (!hasPermission) {
-                    "Autorize o uso da câmera para escanear folhas de palete diretamente, ou escolha uma foto já salva na galeria."
+                    "Autorize o uso da câmera para escanear códigos SSCC e folhas de palete diretamente, ou escolha uma foto da galeria."
                 } else {
                     cameraError ?: "Você ainda pode tirar uma foto pela câmera padrão do aparelho ou selecionar da galeria."
                 },

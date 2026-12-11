@@ -91,6 +91,74 @@ data class ScannedPalletData(
 
 interface PalletSheetAnalyzer {
     suspend fun analyzePalletSheet(bitmap: Bitmap): Result<ScannedPalletData>
+
+    suspend fun analyzePalletSheet(
+        bitmap: Bitmap,
+        isOnline: Boolean,
+        liveBarcode: ParsedGs1Barcode? = null,
+        catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
+    ): Result<ScannedPalletData> = analyzePalletSheet(bitmap).map { parsed ->
+        mergeScannedPalletWithHints(
+            base = parsed,
+            barcode = liveBarcode,
+            catalogoProdutos = catalogoProdutos,
+        )
+    }
+}
+
+object HybridPalletSheetAnalyzer : PalletSheetAnalyzer {
+
+    override suspend fun analyzePalletSheet(bitmap: Bitmap): Result<ScannedPalletData> =
+        analyzePalletSheet(bitmap = bitmap, isOnline = true)
+
+    override suspend fun analyzePalletSheet(
+        bitmap: Bitmap,
+        isOnline: Boolean,
+        liveBarcode: ParsedGs1Barcode?,
+        catalogoProdutos: List<ProdutoCatalogo>,
+    ): Result<ScannedPalletData> {
+        val scaledBitmap = withContext(Dispatchers.Default) {
+            prepareBitmapForAnalysis(bitmap)
+        }
+        return try {
+            val bitmapBarcode = OfflineMlKitScanner.scanBarcodesFromBitmap(scaledBitmap)
+            val bestBarcode = OfflineMlKitScanner.mergeBarcodeCandidates(liveBarcode, bitmapBarcode)
+
+            if (!isOnline) {
+                return OfflineMlKitScanner.analyzePalletSheetOffline(
+                    bitmap = scaledBitmap,
+                    liveBarcode = bestBarcode,
+                    catalogoProdutos = catalogoProdutos,
+                )
+            }
+
+            val cloudResult = FirebasePalletSheetAnalyzer.analyzePalletSheet(scaledBitmap)
+            if (cloudResult.isSuccess) {
+                val merged = mergeScannedPalletWithHints(
+                    base = cloudResult.getOrThrow(),
+                    barcode = bestBarcode,
+                    catalogoProdutos = catalogoProdutos,
+                )
+                return Result.success(merged)
+            }
+
+            // Fallback cleanly to on-device OCR + barcode when cloud AI fails (e.g. unstable signal)
+            val offlineResult = OfflineMlKitScanner.analyzePalletSheetOffline(
+                bitmap = scaledBitmap,
+                liveBarcode = bestBarcode,
+                catalogoProdutos = catalogoProdutos,
+            )
+            if (offlineResult.isSuccess) {
+                offlineResult
+            } else {
+                cloudResult
+            }
+        } finally {
+            if (scaledBitmap !== bitmap && !scaledBitmap.isRecycled) {
+                scaledBitmap.recycle()
+            }
+        }
+    }
 }
 
 object FirebasePalletSheetAnalyzer : PalletSheetAnalyzer {

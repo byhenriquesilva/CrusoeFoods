@@ -5,21 +5,49 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
+enum class CargoPermissao(
+    val code: String,
+    val label: String,
+) {
+    DEV("DEV", "DEV"),
+    ADMIN("ADMIN", "ADMIN"),
+    USUARIO("USUARIO", "USUÁRIO");
+
+    val canManageOtherAccounts: Boolean
+        get() = this == DEV || this == ADMIN
+
+    val canEditRoleTags: Boolean
+        get() = this == DEV
+
+    companion object {
+        fun fromCode(code: String?): CargoPermissao = when (code?.trim()?.uppercase()) {
+            "DEV" -> DEV
+            "ADMIN" -> ADMIN
+            else -> USUARIO
+        }
+    }
+}
+
 @IgnoreExtraProperties
 data class SetorCadastrado(
     @DocumentId val id: String = "",
     val userId: String = "",
     val nome: String = "",
     @ServerTimestamp val criadoEm: Timestamp? = null,
+    @ServerTimestamp val atualizadoEm: Timestamp? = null,
 )
 
 object TurnoLogDefaults {
-    const val ADMIN_EMAIL = "henrysilva1707@gmail.com"
+    const val DEV_EMAIL = "henrysilva1707@gmail.com"
+    const val ADMIN_EMAIL = DEV_EMAIL
+    const val DEFAULT_GITHUB_REPO = "byhenriquesilva/CrusoeFoods"
     val turnos = listOf("1º Turno", "2º Turno")
     val setoresPadrao = listOf("Despaletização", "Encaixotamento", "Cozinha")
 
-    fun isAdminEmail(email: String?): Boolean =
-        email?.trim()?.equals(ADMIN_EMAIL, ignoreCase = true) == true
+    fun isDevEmail(email: String?): Boolean =
+        email?.trim()?.equals(DEV_EMAIL, ignoreCase = true) == true
+
+    fun isAdminEmail(email: String?): Boolean = isDevEmail(email)
 }
 
 object TurnoLogLimits {

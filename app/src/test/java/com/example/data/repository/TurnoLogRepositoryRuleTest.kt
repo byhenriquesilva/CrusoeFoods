@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.graphics.Bitmap
 import com.example.base.FirestoreEmulatorTestBase
+import com.example.data.model.CargoPermissao
 import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.TipoMovimentacao
@@ -472,19 +473,20 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
         val prodId = withTimeout(DEFAULT_TIMEOUT_MS) {
             repository.cadastrarProduto(skuCat, "Produto Catálogo").getOrThrow()
         }
+        val setorUnico = "Câmara Fria ${UUID.randomUUID().toString().take(6).uppercase()}"
         val setorId = withTimeout(DEFAULT_TIMEOUT_MS) {
-            repository.cadastrarSetor("Câmara Fria").getOrThrow()
+            repository.cadastrarSetor(setorUnico).getOrThrow()
         }
         val regOutro = withTimeout(DEFAULT_TIMEOUT_MS) {
             repository.criarRegistroDiario("2026-11-14", "1º Turno", "Despaletização").getOrThrow()
         }
         val regAlvo = withTimeout(DEFAULT_TIMEOUT_MS) {
-            repository.criarRegistroDiario("2026-11-15", "1º Turno", "Câmara Fria").getOrThrow()
+            repository.criarRegistroDiario("2026-11-15", "1º Turno", setorUnico).getOrThrow()
         }
         withTimeout(DEFAULT_TIMEOUT_MS) {
             repository.adicionarMovimentacao(regAlvo, TipoMovimentacao.SAIDA, skuCat, "Produto Catálogo", "L1", 300L, 2L, prodId).getOrThrow()
             repository.adicionarMovimentacao(regAlvo, TipoMovimentacao.RETORNO, skuCat, "Produto Catálogo", "L1", 40L, 1L, prodId).getOrThrow()
-            repository.atualizarRegistroDiario(regAlvo, "2026-11-15", "2º Turno", "Câmara Fria").getOrThrow()
+            repository.atualizarRegistroDiario(regAlvo, "2026-11-15", "2º Turno", setorUnico).getOrThrow()
         }
 
         val resumoAntes = withTimeout(FLOW_TIMEOUT_MS) {
@@ -874,6 +876,7 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
         val repo = TurnoLogRepository(firestore, auth)
 
         val skuValido = "BKP-${UUID.randomUUID().toString().take(6).uppercase()}"
+        val setorValido = "Expedição Backup ${UUID.randomUUID().toString().take(6).uppercase()}"
         val backupJson = """
             {
               "versao": 1,
@@ -884,7 +887,7 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
               ],
               "setores": [
                 { "id": "setor_curto", "nome": "A" },
-                { "id": "setor_valido_1", "nome": "Expedição Backup" }
+                { "id": "setor_valido_${skuValido}", "nome": "$setorValido" }
               ],
               "registros_diarios": [
                 {
@@ -900,7 +903,7 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
                   "id": "reg_valido_bkp",
                   "dataReferencia": "2026-11-26",
                   "turno": "2º Turno",
-                  "setor": "Expedição Backup",
+                  "setor": "$setorValido",
                   "movimentacoes": [
                     "mov_malformada",
                     { "tipo": "SAIDA", "sku": "OUTRO", "descricao": "Qtd Inválida", "quantidade": -5, "numeroPaletes": 1 },
@@ -1295,6 +1298,175 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
             repo.getMovimentacoes(regId, ownerUserId = uid).getOrThrow()
         }
         assertEquals(4, movs.size)
+    }
+
+    @Test
+    fun devAtribuiTagAdminParaOutroUsuario_adminGerenciaOutrosRegistrosMasNaoAlteraTags() = runBlocking {
+        val aliceUid = signInTestUser(ALICE_EMAIL)
+        val aliceRepo = TurnoLogRepository(firestore, auth)
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            aliceRepo.registrarContaConectada().getOrThrow()
+        }
+        val regAliceId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            aliceRepo.criarRegistroDiario("2026-12-10", "1º Turno", "Cozinha").getOrThrow()
+        }
+
+        val bobUid = signInTestUser(BOB_EMAIL)
+        val bobRepo = TurnoLogRepository(firestore, auth)
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.registrarContaConectada().getOrThrow()
+        }
+
+        // Bob inicialmente é USUARIO e não pode alterar a própria tag nem pelo repositório nem direto no Firestore
+        val selfEscalate = withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.atualizarCargoConta(bobUid, CargoPermissao.ADMIN)
+        }
+        assertTrue(selfEscalate.isFailure)
+        assertTrue(selfEscalate.exceptionOrNull() is IllegalAccessException)
+
+        var directEscalateError: Throwable? = null
+        try {
+            withTimeout(DEFAULT_TIMEOUT_MS) {
+                firestore.collection("contas_conectadas").document(bobUid)
+                    .update("cargo", CargoPermissao.ADMIN.code).await()
+            }
+        } catch (e: Throwable) {
+            directEscalateError = e
+        }
+        assertEquals(
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            directEscalateError?.unwrapFirestoreException()?.code,
+        )
+
+        // Somente DEV (henrysilva1707@gmail.com) atribui a tag ADMIN para Bob
+        signInVerifiedUser(ADMIN_EMAIL)
+        val devRepo = TurnoLogRepository(firestore, auth)
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            devRepo.registrarContaConectada().getOrThrow()
+            devRepo.atualizarCargoConta(bobUid, CargoPermissao.ADMIN).getOrThrow()
+        }
+
+        // Bob agora recebe a tag ADMIN e gerencia registros de Alice, mas não altera tags
+        signInTestUser(BOB_EMAIL)
+        val bobConta = withTimeout(FLOW_TIMEOUT_MS) {
+            bobRepo.observeMinhaContaConectada(bobUid).first { it?.resolvedCargo == CargoPermissao.ADMIN }
+        }
+        assertEquals(CargoPermissao.ADMIN, bobConta?.resolvedCargo)
+
+        val registrosVistosPorBobAdmin = withTimeout(FLOW_TIMEOUT_MS) {
+            bobRepo.observeRegistrosComResumo(bobUid, includeAllAccounts = true).first { list ->
+                list.any { it.registro.id == regAliceId }
+            }
+        }
+        assertEquals(ALICE_EMAIL, registrosVistosPorBobAdmin.first { it.registro.id == regAliceId }.registro.criadoPorEmail)
+
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.atualizarRegistroDiario(
+                registroId = regAliceId,
+                dataReferencia = "2026-12-10",
+                turno = "2º Turno",
+                setor = "Encaixotamento",
+                ownerUserId = aliceUid,
+            ).getOrThrow()
+        }
+
+        val bobTentandoAlterarTag = withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.atualizarCargoConta(aliceUid, CargoPermissao.ADMIN)
+        }
+        assertTrue(bobTentandoAlterarTag.isFailure)
+        assertTrue(bobTentandoAlterarTag.exceptionOrNull() is IllegalAccessException)
+
+        var directAdminAlterError: Throwable? = null
+        try {
+            withTimeout(DEFAULT_TIMEOUT_MS) {
+                firestore.collection("contas_conectadas").document(aliceUid)
+                    .update("cargo", CargoPermissao.ADMIN.code).await()
+            }
+        } catch (e: Throwable) {
+            directAdminAlterError = e
+        }
+        assertEquals(
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            directAdminAlterError?.unwrapFirestoreException()?.code,
+        )
+
+        // DEV rebaixa Bob de volta para USUARIO -> perde acesso cruzado imediatamente
+        signInVerifiedUser(ADMIN_EMAIL)
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            devRepo.atualizarCargoConta(bobUid, CargoPermissao.USUARIO).getOrThrow()
+        }
+
+        signInTestUser(BOB_EMAIL)
+        var deniedAfterDemote: Throwable? = null
+        try {
+            withTimeout(FLOW_TIMEOUT_MS) {
+                bobRepo.observeRegistroDiario(aliceUid, regAliceId).first()
+            }
+        } catch (e: Throwable) {
+            deniedAfterDemote = e
+        }
+        assertEquals(
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            deniedAfterDemote?.unwrapFirestoreException()?.code,
+        )
+    }
+
+    @Test
+    fun setoresGlobais_todosOsCargosAdicionamEditamEExcluemSemReseedAposExclusao() = runBlocking {
+        val aliceUid = signInTestUser(ALICE_EMAIL)
+        val aliceRepo = TurnoLogRepository(firestore, auth)
+        val suffix = UUID.randomUUID().toString().take(6).uppercase()
+        val nomeInicial = "Expedição Sul $suffix"
+        val nomeEditado = "Expedição Norte $suffix"
+
+        // Seed inicial cria os setores padrão compartilhados na primeira execução
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            aliceRepo.migrarSetoresLocaisEPadroesParaGlobal().getOrThrow()
+        }
+
+        // Alice (USUÁRIO) cria novo setor compartilhado
+        val setorId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            aliceRepo.cadastrarSetor(nomeInicial).getOrThrow()
+        }
+
+        // Bob (USUÁRIO) enxerga, edita e exclui setores compartilhados
+        val bobUid = signInTestUser(BOB_EMAIL)
+        val bobRepo = TurnoLogRepository(firestore, auth)
+        val visivelParaBob = withTimeout(FLOW_TIMEOUT_MS) {
+            bobRepo.observeSetores(bobUid).first { it.any { s -> s.id == setorId } }
+        }
+        assertEquals(nomeInicial, visivelParaBob.first { it.id == setorId }.nome)
+
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.atualizarSetor(setorId, nomeEditado).getOrThrow()
+        }
+        val aposEdicao = withTimeout(FLOW_TIMEOUT_MS) {
+            bobRepo.observeSetores(bobUid).first { list ->
+                list.any { it.id == setorId && it.nome == nomeEditado }
+            }
+        }
+        assertTrue(aposEdicao.any { it.id == setorId && it.nome == nomeEditado })
+
+        // Se existir setor padrão "Cozinha", exclui e garante que migração subsequente não recria
+        val cozinha = aposEdicao.firstOrNull { it.nome == "Cozinha" }
+        if (cozinha != null) {
+            withTimeout(DEFAULT_TIMEOUT_MS) {
+                bobRepo.excluirSetor(cozinha.id).getOrThrow()
+                bobRepo.migrarSetoresLocaisEPadroesParaGlobal().getOrThrow()
+            }
+            val aposReseed = withTimeout(FLOW_TIMEOUT_MS) {
+                bobRepo.observeSetores(bobUid).first { list -> list.any { it.id == setorId } }
+            }
+            assertTrue(aposReseed.none { it.nome == "Cozinha" })
+        }
+
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.excluirSetor(setorId).getOrThrow()
+        }
+        val aposExclusaoFinal = withTimeout(FLOW_TIMEOUT_MS) {
+            bobRepo.observeSetores(bobUid).first { list -> list.none { it.id == setorId } }
+        }
+        assertTrue(aposExclusaoFinal.none { it.id == setorId })
     }
 
     private companion object {

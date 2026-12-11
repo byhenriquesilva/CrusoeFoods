@@ -25,14 +25,19 @@ import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
 import com.example.BuildConfig
+import com.example.data.model.CargoPermissao
 import com.example.data.model.agruparMovimentacoesPorSkuELote
 import com.example.data.model.construirResumoContasConectadas
 import com.example.data.model.deslocarDataPorPeriodo
-import com.example.data.model.encontrarMovimentacaoDuplicadaPorChavePalete
+import com.example.data.model.encontrarMovimentacaoDuplicadaParaLancamento
+import com.example.data.model.encontrarPaleteConhecidoPorSscc
 import com.example.data.repository.BackupRestoreSummary
 import com.example.data.repository.TurnoLogRepository
-import com.example.data.scanner.FirebasePalletSheetAnalyzer
+import com.example.data.scanner.HybridPalletSheetAnalyzer
 import com.example.data.scanner.PalletSheetAnalyzer
+import com.example.data.scanner.ParsedGs1Barcode
+import com.example.data.scanner.ScannedPalletData
+import com.example.data.scanner.mergeScannedPalletWithHints
 import com.example.data.update.ApkDownloader
 import com.example.data.update.DefaultGitHubReleaseFetcher
 import com.example.data.update.GitHubReleaseFetcher
@@ -42,6 +47,7 @@ import com.example.data.update.parseGitHubRepoSlug
 import com.example.ui.components.todayIsoDate
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +57,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -89,62 +96,111 @@ class TurnoLogViewModel(
     private val currentAppVersion: String = BuildConfig.VERSION_NAME,
     private val gitHubReleaseFetcher: GitHubReleaseFetcher = DefaultGitHubReleaseFetcher,
     private val apkDownloader: ApkDownloader? = null,
-    private val palletSheetAnalyzer: PalletSheetAnalyzer = FirebasePalletSheetAnalyzer,
+    private val palletSheetAnalyzer: PalletSheetAnalyzer = HybridPalletSheetAnalyzer,
 ) : ViewModel() {
 
-    val isAdmin: Boolean = TurnoLogDefaults.isAdminEmail(currentUserEmail)
+    val isDev: Boolean = TurnoLogDefaults.isDevEmail(currentUserEmail)
 
     private val periodoPrefKey = "periodo_visualizacao_$currentUserId"
     private val githubRepoPrefKey = "github_update_repo_global"
     private val dismissedUpdateTagPrefKey = "dismissed_update_tag_$currentUserId"
 
-    private val contasConectadasDocs: StateFlow<List<ContaConectada>> =
-        if (isAdmin) {
-            repository.observeContasConectadas()
+    private val minhaContaDoc: StateFlow<ContaConectada?> =
+        if (isDev) {
+            MutableStateFlow(null)
+        } else {
+            repository.observeMinhaContaConectada(currentUserId)
                 .catch { error ->
                     val root = unwrapFirestoreError(error)
-                    Log.w(TAG, "Error observing contas conectadas", root)
-                    emit(emptyList())
+                    Log.w(TAG, "Error observing minha conta conectada", root)
+                    emit(null)
                 }
                 .stateIn(
                     scope = viewModelScope,
-                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                    initialValue = emptyList(),
+                    started = SharingStarted.Eagerly,
+                    initialValue = null,
                 )
-        } else {
-            MutableStateFlow(emptyList())
         }
 
-    val registrosResumoState: StateFlow<UiState<List<RegistroDiarioResumo>>> =
-        combine(
-            repository.observeRegistrosComResumo(currentUserId, includeAllAccounts = isAdmin),
-            contasConectadasDocs,
-        ) { resumos, contas ->
-            val resolved: List<RegistroDiarioResumo> = if (!isAdmin || contas.isEmpty()) {
-                resumos
-            } else {
-                val contasByUid = contas.associateBy { it.resolvedUid }
-                resumos.map { item ->
-                    val reg = item.registro
-                    if (reg.criadoPorNome.isBlank() && reg.criadoPorEmail.isBlank()) {
-                        val conta = contasByUid[reg.userId]
-                        if (conta != null && (conta.nome.isNotBlank() || conta.email.isNotBlank())) {
-                            item.copy(
-                                registro = reg.copy(
-                                    criadoPorNome = conta.nome,
-                                    criadoPorEmail = conta.email,
-                                )
-                            )
-                        } else {
-                            item
+    val currentCargo: StateFlow<CargoPermissao> =
+        if (isDev) {
+            MutableStateFlow(CargoPermissao.DEV)
+        } else {
+            minhaContaDoc
+                .map { conta -> conta?.resolvedCargo ?: CargoPermissao.USUARIO }
+                .distinctUntilChanged()
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.Eagerly,
+                    initialValue = CargoPermissao.USUARIO,
+                )
+        }
+
+    val canManageOtherAccounts: StateFlow<Boolean> =
+        currentCargo
+            .map { it.canManageOtherAccounts }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = isDev,
+            )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val contasConectadasDocs: StateFlow<List<ContaConectada>> =
+        canManageOtherAccounts
+            .flatMapLatest { canManage ->
+                if (canManage) {
+                    repository.observeContasConectadas()
+                        .catch { error ->
+                            val root = unwrapFirestoreError(error)
+                            Log.w(TAG, "Error observing contas conectadas", root)
+                            emit(emptyList())
                         }
-                    } else {
-                        item
-                    }
+                } else {
+                    flowOf(emptyList())
                 }
             }
-            UiState.Success(resolved) as UiState<List<RegistroDiarioResumo>>
-        }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val registrosResumoState: StateFlow<UiState<List<RegistroDiarioResumo>>> =
+        canManageOtherAccounts
+            .flatMapLatest { canManage ->
+                combine(
+                    repository.observeRegistrosComResumo(currentUserId, includeAllAccounts = canManage),
+                    contasConectadasDocs,
+                ) { resumos, contas ->
+                    val resolved: List<RegistroDiarioResumo> = if (!canManage || contas.isEmpty()) {
+                        resumos
+                    } else {
+                        val contasByUid = contas.associateBy { it.resolvedUid }
+                        resumos.map { item ->
+                            val reg = item.registro
+                            if (reg.criadoPorNome.isBlank() && reg.criadoPorEmail.isBlank()) {
+                                val conta = contasByUid[reg.userId]
+                                if (conta != null && (conta.nome.isNotBlank() || conta.email.isNotBlank())) {
+                                    item.copy(
+                                        registro = reg.copy(
+                                            criadoPorNome = conta.nome,
+                                            criadoPorEmail = conta.email,
+                                        )
+                                    )
+                                } else {
+                                    item
+                                }
+                            } else {
+                                item
+                            }
+                        }
+                    }
+                    UiState.Success(resolved) as UiState<List<RegistroDiarioResumo>>
+                }
+            }
             .catch { error ->
                 val root = unwrapFirestoreError(error)
                 Log.w(TAG, "Error observing registros diarios com resumo", root)
@@ -157,8 +213,8 @@ class TurnoLogViewModel(
             )
 
     val contasConectadas: StateFlow<List<ContaConectadaResumo>> =
-        combine(contasConectadasDocs, registrosResumoState) { contas, state ->
-            if (!isAdmin) {
+        combine(canManageOtherAccounts, contasConectadasDocs, registrosResumoState) { canManage, contas, state ->
+            if (!canManage) {
                 emptyList()
             } else {
                 val resumos = (state as? UiState.Success)?.data.orEmpty()
@@ -176,10 +232,11 @@ class TurnoLogViewModel(
 
     val produtosCatalogo: StateFlow<List<ProdutoCatalogo>> =
         combine(
+            canManageOtherAccounts,
             repository.observeProdutos(currentUserId),
             contasConectadasDocs,
-        ) { produtos, contas ->
-            if (!isAdmin || contas.isEmpty()) {
+        ) { canManage, produtos, contas ->
+            if (!canManage || contas.isEmpty()) {
                 produtos
             } else {
                 val contasByUid = contas.associateBy { it.resolvedUid }
@@ -208,6 +265,8 @@ class TurnoLogViewModel(
                 initialValue = emptyList(),
             )
 
+    private val _setoresSeedConcluido = MutableStateFlow(false)
+
     val setoresCustomizados: StateFlow<List<SetorCadastrado>> =
         repository.observeSetores(currentUserId)
             .catch { error ->
@@ -222,11 +281,13 @@ class TurnoLogViewModel(
             )
 
     val todosSetoresDisponiveis: StateFlow<List<String>> =
-        setoresCustomizados
-            .map { custom ->
-                (TurnoLogDefaults.setoresPadrao + custom.map { it.nome })
-                    .distinctBy { it.trim().lowercase() }
+        combine(setoresCustomizados, _setoresSeedConcluido) { setores, seedConcluido ->
+            when {
+                setores.isNotEmpty() -> setores.map { it.nome }.distinctBy { it.trim().lowercase() }
+                seedConcluido -> emptyList()
+                else -> TurnoLogDefaults.setoresPadrao
             }
+        }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -291,7 +352,8 @@ class TurnoLogViewModel(
 
     private val _updateState = MutableStateFlow(
         UpdateCheckUiState(
-            repoSlug = prefs?.getString(githubRepoPrefKey, null).orEmpty(),
+            repoSlug = prefs?.getString(githubRepoPrefKey, null)?.takeIf { it.isNotBlank() }
+                ?: TurnoLogDefaults.DEFAULT_GITHUB_REPO,
             currentVersion = currentAppVersion,
         )
     )
@@ -309,6 +371,16 @@ class TurnoLogViewModel(
         viewModelScope.launch {
             repository.registrarContaConectada()
             repository.migrarProdutosLocaisParaGlobal()
+            if (repository.migrarSetoresLocaisEPadroesParaGlobal().isSuccess) {
+                _setoresSeedConcluido.value = true
+            }
+        }
+        viewModelScope.launch {
+            canManageOtherAccounts.collect { canManage ->
+                if (!canManage && _selectedContaUserId.value != currentUserId) {
+                    _selectedContaUserId.value = currentUserId
+                }
+            }
         }
         viewModelScope.launch {
             var sawPending = false
@@ -335,6 +407,7 @@ class TurnoLogViewModel(
                 .collect { config ->
                     if (config != null) {
                         val remoteSlug = parseGitHubRepoSlug(config.githubRepo).orEmpty()
+                            .ifBlank { TurnoLogDefaults.DEFAULT_GITHUB_REPO }
                         val previousSlug = _updateState.value.repoSlug
                         if (remoteSlug != previousSlug) {
                             apkDownloadJob?.cancel()
@@ -617,12 +690,33 @@ class TurnoLogViewModel(
         _scanError.value = null
     }
 
+    suspend fun carregarHistoricoMovimentacoesLocais(
+        excludeRegistroId: String,
+        maxRegistros: Int = 20,
+    ): List<Movimentacao> {
+        val resumos = (registrosResumoState.value as? UiState.Success)?.data.orEmpty()
+        if (resumos.isEmpty()) return emptyList()
+        return resumos
+            .asSequence()
+            .map { it.registro }
+            .filter { it.id != excludeRegistroId && it.id.isNotBlank() }
+            .take(maxRegistros)
+            .toList()
+            .flatMap { reg ->
+                repository.getMovimentacoesFromLocalCache(
+                    registroDiarioId = reg.id,
+                    ownerUserId = reg.userId.ifBlank { currentUserId },
+                )
+            }
+    }
+
     fun escanearESalvarFolhaPalete(
         registroDiarioId: String,
         tipo: TipoMovimentacao,
         bitmap: Bitmap,
         ownerUserId: String = currentUserId,
         movimentacoesExistentes: List<Movimentacao>? = null,
+        liveBarcode: ParsedGs1Barcode? = null,
         onAutoSaved: (sku: String, quantidade: Long) -> Unit,
         onNeedsReview: (Movimentacao) -> Unit,
     ) {
@@ -633,7 +727,12 @@ class TurnoLogViewModel(
         _actionError.value = null
         viewModelScope.launch {
             try {
-                val scanResult = palletSheetAnalyzer.analyzePalletSheet(bitmap)
+                val scanResult = palletSheetAnalyzer.analyzePalletSheet(
+                    bitmap = bitmap,
+                    isOnline = isOnline.value,
+                    liveBarcode = liveBarcode,
+                    catalogoProdutos = produtosCatalogo.value,
+                )
                 scanResult.onFailure { err ->
                     _scanError.value = err.localizedMessage ?: "Não foi possível ler os dados da folha."
                 }.onSuccess { scanned ->
@@ -646,11 +745,14 @@ class TurnoLogViewModel(
                     val existentes = movimentacoesExistentes
                         ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
                             .getOrDefault(emptyList())
-                    val duplicada = encontrarMovimentacaoDuplicadaPorChavePalete(
+                    val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
                         existentes = existentes,
+                        tipo = tipo,
                         descricao = resolvedDesc,
                         lote = scanned.lote,
                         numeroOrdem = scanned.palletDetails.numeroOrdem,
+                        sscc = scanned.palletDetails.sscc,
+                        codigoBarras = scanned.palletDetails.codigoBarras,
                     )
                     if (duplicada != null) {
                         _scanError.value = DUPLICATE_PALLET_MESSAGE
@@ -691,6 +793,103 @@ class TurnoLogViewModel(
         }
     }
 
+    fun registrarPaletePorCodigoBarras(
+        registroDiarioId: String,
+        tipo: TipoMovimentacao,
+        barcode: ParsedGs1Barcode,
+        matchedKnownMovimentacao: Movimentacao? = null,
+        ownerUserId: String = currentUserId,
+        movimentacoesExistentes: List<Movimentacao>? = null,
+        forceReviewOnly: Boolean = false,
+        onAutoSaved: (sku: String, quantidade: Long) -> Unit,
+        onNeedsReview: (Movimentacao) -> Unit,
+    ) {
+        if (_isScanningPallet.value || _isSubmitting.value) return
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
+        _isScanningPallet.value = true
+        _scanError.value = null
+        _actionError.value = null
+        viewModelScope.launch {
+            try {
+                val existentes = movimentacoesExistentes
+                    ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
+                        .getOrDefault(emptyList())
+
+                val known = matchedKnownMovimentacao ?: encontrarPaleteConhecidoPorSscc(
+                    existentes = existentes,
+                    sscc = barcode.sscc,
+                    codigoBarras = barcode.displayCode,
+                    preferenciaTipoOpostoDe = tipo,
+                )
+
+                val baseScanned = if (known != null) {
+                    ScannedPalletData(
+                        referencia = known.sku,
+                        lote = known.lote,
+                        descricao = known.descricao,
+                        quantidade = known.quantidade,
+                        palletDetails = known.palletDetails,
+                    )
+                } else {
+                    ScannedPalletData()
+                }
+                val merged = mergeScannedPalletWithHints(
+                    base = baseScanned,
+                    barcode = barcode,
+                    catalogoProdutos = produtosCatalogo.value,
+                )
+                val matchedProduto = produtosCatalogo.value.firstOrNull {
+                    it.sku.trim().equals(merged.referencia, ignoreCase = true)
+                }
+                val resolvedDesc = merged.descricao.ifBlank { matchedProduto?.nomeItem.orEmpty() }
+
+                val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
+                    existentes = existentes,
+                    tipo = tipo,
+                    descricao = resolvedDesc,
+                    lote = merged.lote,
+                    numeroOrdem = merged.palletDetails.numeroOrdem,
+                    sscc = merged.palletDetails.sscc,
+                    codigoBarras = merged.palletDetails.codigoBarras,
+                )
+                if (duplicada != null) {
+                    _scanError.value = DUPLICATE_PALLET_MESSAGE
+                    return@launch
+                }
+
+                val canAutoSave = !forceReviewOnly &&
+                    merged.referencia.isNotBlank() &&
+                    resolvedDesc.isNotBlank() &&
+                    merged.quantidade in TurnoLogLimits.MIN_QUANTIDADE..TurnoLogLimits.MAX_QUANTIDADE
+
+                if (canAutoSave) {
+                    val saveResult = repository.adicionarMovimentacao(
+                        registroDiarioId = registroDiarioId,
+                        tipo = tipo,
+                        sku = merged.referencia,
+                        descricao = resolvedDesc,
+                        lote = merged.lote,
+                        quantidade = merged.quantidade,
+                        numeroPaletes = 1L,
+                        produtoId = matchedProduto?.id ?: known?.produtoId.orEmpty(),
+                        palletDetails = merged.palletDetails,
+                        ownerUserId = resolvedOwner,
+                    )
+                    saveResult.onSuccess {
+                        onAutoSaved(merged.referencia, merged.quantidade)
+                    }.onFailure { err ->
+                        _actionError.value = err.localizedMessage ?: "Não foi possível salvar o palete pelo código de barras."
+                        onNeedsReview(merged.toDraftMovimentacao(tipo, matchedProduto))
+                    }
+                } else {
+                    onNeedsReview(merged.toDraftMovimentacao(tipo, matchedProduto))
+                }
+            } finally {
+                _isScanningPallet.value = false
+            }
+        }
+    }
+
     fun adicionarMovimentacao(
         registroDiarioId: String,
         tipo: TipoMovimentacao,
@@ -716,11 +915,14 @@ class TurnoLogViewModel(
                     val existentes = movimentacoesExistentes
                         ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
                             .getOrDefault(emptyList())
-                    val duplicada = encontrarMovimentacaoDuplicadaPorChavePalete(
+                    val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
                         existentes = existentes,
+                        tipo = tipo,
                         descricao = descricao,
                         lote = lote,
                         numeroOrdem = palletDetails.numeroOrdem,
+                        sscc = palletDetails.sscc,
+                        codigoBarras = palletDetails.codigoBarras,
                     )
                     if (duplicada != null) {
                         _actionError.value = DUPLICATE_PALLET_MESSAGE
@@ -963,12 +1165,58 @@ class TurnoLogViewModel(
         }
     }
 
+    fun atualizarSetor(setorId: String, novoNome: String, onSuccess: () -> Unit = {}) {
+        val trimmed = novoNome.trim()
+        if (trimmed.length < TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
+            _actionError.value = "Informe pelo menos ${TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH} caracteres para o setor."
+            return
+        }
+        if (trimmed.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+            _actionError.value = "O setor deve ter no máximo ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
+            return
+        }
+        val exists = setoresCustomizados.value.any {
+            it.id != setorId && it.nome.trim().equals(trimmed, ignoreCase = true)
+        }
+        if (exists) {
+            _actionError.value = "Já existe outro setor com este nome."
+            return
+        }
+        viewModelScope.launch {
+            _actionError.value = null
+            repository.atualizarSetor(setorId, trimmed)
+                .onSuccess { onSuccess() }
+                .onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Não foi possível atualizar o setor."
+                }
+        }
+    }
+
     fun excluirSetor(setorId: String) {
         viewModelScope.launch {
             _actionError.value = null
             repository.excluirSetor(setorId)
                 .onFailure { err ->
                     _actionError.value = err.localizedMessage ?: "Não foi possível remover o setor."
+                }
+        }
+    }
+
+    fun atualizarCargoConta(
+        targetUserId: String,
+        novoCargo: CargoPermissao,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (!isDev) {
+            _actionError.value = "Somente a conta DEV pode alterar permissões."
+            return
+        }
+        viewModelScope.launch {
+            _actionError.value = null
+            repository.atualizarCargoConta(targetUserId, novoCargo)
+                .onSuccess { onSuccess() }
+                .onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Não foi possível atualizar a permissão."
                 }
         }
     }
@@ -1045,7 +1293,7 @@ class TurnoLogViewModel(
     }
 
     fun salvarRepositorioGithub(repoInput: String, onSuccess: () -> Unit = {}) {
-        if (!isAdmin) return
+        if (!isDev) return
         val trimmed = repoInput.trim()
         val normalized = if (trimmed.isEmpty()) {
             ""

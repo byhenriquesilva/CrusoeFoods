@@ -487,7 +487,7 @@ test("Unverified email spoofing admin email and regular users are denied collect
   await assertFails(bobVerifiedDb.doc(`users/${ALICE_UID}/registros_diarios/reg_protected`).get());
 });
 
-test("Connected accounts /contas_conectadas/{userId}: owner manages own doc, only verified admin can list all and delete", async () => {
+test("Connected accounts /contas_conectadas/{userId}: owner creates USUARIO/DEV only, DEV assigns ADMIN/USUARIO, DEV/ADMIN can list", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
@@ -498,20 +498,40 @@ test("Connected accounts /contas_conectadas/{userId}: owner manages own doc, onl
       userId: ALICE_UID,
       nome: "Alice",
       email: "alice@test.com",
+      cargo: "USUARIO",
       ultimoAcessoEm: new Date(),
     })
   );
 
-  // Alice creates and updates her own doc
+  // Regular user cannot self-assign ADMIN or DEV on create
+  await assertFails(
+    aliceDb.doc(`contas_conectadas/${ALICE_UID}`).set({
+      userId: ALICE_UID,
+      nome: "Alice",
+      email: "alice@test.com",
+      cargo: "ADMIN",
+      ultimoAcessoEm: new Date(),
+    })
+  );
+
+  // Alice creates her own doc as USUARIO
   await assertSucceeds(
     aliceDb.doc(`contas_conectadas/${ALICE_UID}`).set({
       userId: ALICE_UID,
       nome: "Alice",
       email: "alice@test.com",
+      cargo: "USUARIO",
       ultimoAcessoEm: new Date(),
     })
   );
   await assertSucceeds(aliceDb.doc(`contas_conectadas/${ALICE_UID}`).get());
+
+  // Alice cannot escalate her own cargo to ADMIN
+  await assertFails(
+    aliceDb.doc(`contas_conectadas/${ALICE_UID}`).update({
+      cargo: "ADMIN",
+    })
+  );
 
   // Bob creates his own doc, cannot read Alice's or list collection
   await assertSucceeds(
@@ -519,6 +539,7 @@ test("Connected accounts /contas_conectadas/{userId}: owner manages own doc, onl
       userId: BOB_UID,
       nome: "Bob",
       email: "bob@test.com",
+      cargo: "USUARIO",
       ultimoAcessoEm: new Date(),
     })
   );
@@ -529,28 +550,170 @@ test("Connected accounts /contas_conectadas/{userId}: owner manages own doc, onl
       userId: BOB_UID,
       nome: "Spoof",
       email: "bob@test.com",
+      cargo: "USUARIO",
       ultimoAcessoEm: new Date(),
     })
   );
 
-  // Spoofed unverified admin email cannot list or delete
+  // Spoofed unverified DEV email cannot list, change cargo, or delete
   const spoofedDb = testEnv.authenticatedContext("spoof_uid", {
     email: ADMIN_EMAIL,
     email_verified: false,
   }).firestore();
   await assertFails(spoofedDb.collection("contas_conectadas").get());
+  await assertFails(spoofedDb.doc(`contas_conectadas/${ALICE_UID}`).update({ cargo: "ADMIN" }));
   await assertFails(spoofedDb.doc(`contas_conectadas/${ALICE_UID}`).delete());
 
-  // Verified admin can list all connected accounts and delete one
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+  // Verified DEV creates own doc with cargo DEV and assigns ADMIN to Alice
+  const devDb = testEnv.authenticatedContext(ADMIN_UID, {
     email: ADMIN_EMAIL,
     email_verified: true,
   }).firestore();
-  const snap = await assertSucceeds(adminDb.collection("contas_conectadas").get());
-  if (snap.size !== 2) {
-    throw new Error(`Expected 2 connected accounts, got ${snap.size}`);
+  await assertSucceeds(
+    devDb.doc(`contas_conectadas/${ADMIN_UID}`).set({
+      userId: ADMIN_UID,
+      nome: "Henry",
+      email: ADMIN_EMAIL,
+      cargo: "DEV",
+      ultimoAcessoEm: new Date(),
+    })
+  );
+  const snap = await assertSucceeds(devDb.collection("contas_conectadas").get());
+  if (snap.size !== 3) {
+    throw new Error(`Expected 3 connected accounts, got ${snap.size}`);
   }
-  await assertSucceeds(adminDb.doc(`contas_conectadas/${BOB_UID}`).delete());
+
+  // DEV assigns ADMIN to Alice and reverts back to USUARIO; assigning DEV to others fails
+  await assertSucceeds(devDb.doc(`contas_conectadas/${ALICE_UID}`).update({ cargo: "ADMIN" }));
+  await assertFails(devDb.doc(`contas_conectadas/${ALICE_UID}`).update({ cargo: "DEV" }));
+  await assertSucceeds(devDb.doc(`contas_conectadas/${ALICE_UID}`).update({ cargo: "USUARIO" }));
+
+  // DEV can delete a non-DEV account doc
+  await assertSucceeds(devDb.doc(`contas_conectadas/${BOB_UID}`).delete());
+});
+
+test("Promoted ADMIN can read/edit/delete other accounts' records & movements, but cannot change role tags or app update config", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const bypassDb = context.firestore();
+    await bypassDb.doc(`contas_conectadas/${ALICE_UID}`).set({
+      userId: ALICE_UID,
+      nome: "Alice Admin",
+      email: "alice@test.com",
+      cargo: "ADMIN",
+      ultimoAcessoEm: new Date(),
+    });
+    await bypassDb.doc(`contas_conectadas/${BOB_UID}`).set({
+      userId: BOB_UID,
+      nome: "Bob User",
+      email: "bob@test.com",
+      cargo: "USUARIO",
+      ultimoAcessoEm: new Date(),
+    });
+    await bypassDb.doc(`users/${BOB_UID}/registros_diarios/reg_bob_admin_test`).set({
+      userId: BOB_UID,
+      dataReferencia: "2026-12-10",
+      turno: "1º Turno",
+      setor: "Cozinha",
+      criadoPorNome: "Bob User",
+      criadoPorEmail: "bob@test.com",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    });
+    await bypassDb.doc(`users/${BOB_UID}/registros_diarios/reg_bob_admin_test/movimentacoes/mov_bob_1`).set({
+      userId: BOB_UID,
+      registroDiarioId: "reg_bob_admin_test",
+      tipo: "SAIDA",
+      sku: "12345",
+      descricao: "Óleo",
+      lote: "L1",
+      quantidade: 100,
+      numeroPaletes: 1,
+      lancadoEm: new Date(),
+    });
+  });
+
+  const aliceAdminDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@test.com",
+    email_verified: true,
+  }).firestore();
+
+  // Promoted ADMIN can list accounts and query collectionGroup registros_diarios
+  await assertSucceeds(aliceAdminDb.collection("contas_conectadas").get());
+  const groupSnap = await assertSucceeds(aliceAdminDb.collectionGroup("registros_diarios").get());
+  if (groupSnap.size < 1) {
+    throw new Error("Expected ADMIN to read collectionGroup registros_diarios");
+  }
+
+  // Promoted ADMIN can edit & delete Bob's record and movement
+  const bobRegRef = aliceAdminDb.doc(`users/${BOB_UID}/registros_diarios/reg_bob_admin_test`);
+  const bobMovRef = aliceAdminDb.doc(`users/${BOB_UID}/registros_diarios/reg_bob_admin_test/movimentacoes/mov_bob_1`);
+  await assertSucceeds(bobRegRef.update({ setor: "Encaixotamento", atualizadoEm: new Date() }));
+  await assertSucceeds(bobMovRef.update({ quantidade: 220 }));
+  await assertSucceeds(bobMovRef.delete());
+  await assertSucceeds(bobRegRef.delete());
+
+  // Promoted ADMIN CANNOT modify role tags, delete connected accounts, or write app update config
+  await assertFails(aliceAdminDb.doc(`contas_conectadas/${BOB_UID}`).update({ cargo: "ADMIN" }));
+  await assertFails(aliceAdminDb.doc(`contas_conectadas/${BOB_UID}`).delete());
+  await assertFails(
+    aliceAdminDb.doc("configuracoes/atualizacoes").set({
+      githubRepo: "alice/hacked",
+      atualizadoPorEmail: "alice@test.com",
+      atualizadoEm: new Date(),
+    })
+  );
+});
+
+test("Global /setores/{setorId}: any signed-in user (DEV, ADMIN, USUARIO) can add, edit, and delete sectors", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertFails(unauthDb.collection("setores").get());
+  await assertFails(
+    unauthDb.doc("setores/padrao_cozinha").set({
+      userId: ALICE_UID,
+      nome: "Cozinha",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Alice creates a shared sector
+  await assertSucceeds(
+    aliceDb.doc("setores/padrao_cozinha").set({
+      userId: ALICE_UID,
+      nome: "Cozinha",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // One-time seed flag creation succeeds for signed-in user
+  await assertSucceeds(
+    aliceDb.doc("configuracoes/setores_seed").set({
+      initialized: true,
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Bob (regular USUARIO) can list, edit nome, and delete the shared sector
+  await assertSucceeds(bobDb.collection("setores").get());
+  await assertSucceeds(
+    bobDb.doc("setores/padrao_cozinha").update({
+      nome: "Cozinha Industrial",
+      atualizadoEm: new Date(),
+    })
+  );
+  // Cannot alter userId on update
+  await assertFails(
+    bobDb.doc("setores/padrao_cozinha").update({
+      userId: BOB_UID,
+      nome: "Spoof",
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertSucceeds(bobDb.doc("setores/padrao_cozinha").delete());
 });
 
 test("App update config /configuracoes/atualizacoes: signed-in users can read, only verified admin can write valid slug", async () => {

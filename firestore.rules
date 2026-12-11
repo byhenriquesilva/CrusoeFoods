@@ -10,11 +10,23 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isAdmin() {
+    function isDev() {
       return isSignedIn() &&
+             'email_verified' in request.auth.token &&
              request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
              request.auth.token.email is string &&
              request.auth.token.email.lower() == 'henrysilva1707@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/contas_conectadas/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/contas_conectadas/$(request.auth.uid)).data.get('cargo', 'USUARIO') == 'ADMIN';
+    }
+
+    function isAdminOrDev() {
+      return isDev() || isAdmin();
     }
 
     function isOwner(userId) {
@@ -114,6 +126,18 @@ service cloud.firestore {
              data.criadoEm <= request.time;
     }
 
+    function isValidGlobalSetor(data, expectedUserId) {
+      return data.userId is string &&
+             (expectedUserId == null ? data.userId.size() >= 1 && data.userId.size() <= 128 : data.userId == expectedUserId) &&
+             data.nome is string &&
+             data.nome.size() >= 2 &&
+             data.nome.size() <= 60 &&
+             data.criadoEm is timestamp &&
+             data.criadoEm <= request.time &&
+             data.atualizadoEm is timestamp &&
+             data.atualizadoEm <= request.time;
+    }
+
     function isValidContaConectada(data, userId) {
       return data.userId is string &&
              data.userId == userId &&
@@ -121,6 +145,7 @@ service cloud.firestore {
              data.nome.size() <= 120 &&
              data.email is string &&
              data.email.size() <= 160 &&
+             (!('cargo' in data) || (data.cargo is string && data.cargo in ['DEV', 'ADMIN', 'USUARIO'])) &&
              data.ultimoAcessoEm is timestamp &&
              data.ultimoAcessoEm <= request.time;
     }
@@ -134,22 +159,22 @@ service cloud.firestore {
              data.atualizadoEm <= request.time;
     }
 
-    // CollectionGroup read access exclusivo para a conta administradora
+    // CollectionGroup read access para contas DEV e ADMIN
     match /{path=**}/registros_diarios/{registroId} {
-      allow read: if isAdmin();
+      allow read: if isAdminOrDev();
     }
 
     match /users/{userId}/registros_diarios/{registroId} {
-      allow get: if (isOwner(userId) || isAdmin()) && isValidId(registroId);
-      allow list: if isOwner(userId) || isAdmin();
+      allow get: if (isOwner(userId) || isAdminOrDev()) && isValidId(registroId);
+      allow list: if isOwner(userId) || isAdminOrDev();
 
-      allow create: if (isOwner(userId) || isAdmin()) &&
+      allow create: if (isOwner(userId) || isAdminOrDev()) &&
                        isValidId(registroId) &&
                        incoming().keys().hasAll(['userId', 'dataReferencia', 'turno', 'setor', 'criadoEm', 'atualizadoEm']) &&
                        incoming().keys().hasOnly(['userId', 'dataReferencia', 'turno', 'setor', 'criadoPorNome', 'criadoPorEmail', 'criadoEm', 'atualizadoEm']) &&
                        isValidRegistroDiario(incoming(), userId);
 
-      allow update: if (isOwner(userId) || isAdmin()) &&
+      allow update: if (isOwner(userId) || isAdminOrDev()) &&
                        isValidId(registroId) &&
                        isValidRegistroDiario(incoming(), userId) &&
                        incoming().userId == existing().userId &&
@@ -158,13 +183,13 @@ service cloud.firestore {
                        incoming().get('criadoPorEmail', '') == existing().get('criadoPorEmail', '') &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['dataReferencia', 'turno', 'setor', 'atualizadoEm']);
 
-      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(registroId);
+      allow delete: if (isOwner(userId) || isAdminOrDev()) && isValidId(registroId);
 
       match /movimentacoes/{movimentacaoId} {
-        allow get: if (isOwner(userId) || isAdmin()) && isValidId(registroId) && isValidId(movimentacaoId);
-        allow list: if (isOwner(userId) || isAdmin()) && isValidId(registroId);
+        allow get: if (isOwner(userId) || isAdminOrDev()) && isValidId(registroId) && isValidId(movimentacaoId);
+        allow list: if (isOwner(userId) || isAdminOrDev()) && isValidId(registroId);
 
-        allow create: if (isOwner(userId) || isAdmin()) &&
+        allow create: if (isOwner(userId) || isAdminOrDev()) &&
                          isValidId(registroId) &&
                          isValidId(movimentacaoId) &&
                          incoming().keys().hasAll(['userId', 'registroDiarioId', 'tipo', 'sku', 'descricao', 'lote', 'quantidade', 'numeroPaletes', 'lancadoEm']) &&
@@ -177,7 +202,7 @@ service cloud.firestore {
                          isValidMovimentacao(incoming(), userId, registroId) &&
                          exists(/databases/$(database)/documents/users/$(userId)/registros_diarios/$(registroId));
 
-        allow update: if (isOwner(userId) || isAdmin()) &&
+        allow update: if (isOwner(userId) || isAdminOrDev()) &&
                          isValidId(registroId) &&
                          isValidId(movimentacaoId) &&
                          isValidMovimentacao(incoming(), userId, registroId) &&
@@ -191,11 +216,11 @@ service cloud.firestore {
                            'horaCriacao', 'paleteMp', 'sscc', 'codigoBarras'
                          ]);
 
-        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(registroId) && isValidId(movimentacaoId);
+        allow delete: if (isOwner(userId) || isAdminOrDev()) && isValidId(registroId) && isValidId(movimentacaoId);
       }
     }
 
-    // Catálogo global compartilhado entre todas as contas conectadas
+    // Catálogo global compartilhado entre todas as contas conectadas (DEV, ADMIN e USUÁRIO)
     match /produtos/{produtoId} {
       allow get: if isSignedIn() && isValidId(produtoId);
       allow list: if isSignedIn();
@@ -218,63 +243,112 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(produtoId);
     }
 
-    match /users/{userId}/produtos/{produtoId} {
-      allow get: if (isOwner(userId) || isAdmin()) && isValidId(produtoId);
-      allow list: if isOwner(userId) || isAdmin();
+    // Setores globais compartilhados e editáveis por qualquer conta conectada (DEV, ADMIN e USUÁRIO)
+    match /setores/{setorId} {
+      allow get: if isSignedIn() && isValidId(setorId);
+      allow list: if isSignedIn();
 
-      allow create: if (isOwner(userId) || isAdmin()) &&
+      allow create: if isSignedIn() &&
+                       isValidId(setorId) &&
+                       incoming().keys().hasAll(['userId', 'nome', 'criadoEm', 'atualizadoEm']) &&
+                       incoming().keys().hasOnly(['userId', 'nome', 'criadoEm', 'atualizadoEm']) &&
+                       isValidGlobalSetor(incoming(), request.auth.uid);
+
+      allow update: if isSignedIn() &&
+                       isValidId(setorId) &&
+                       isValidGlobalSetor(incoming(), null) &&
+                       incoming().userId == existing().userId &&
+                       incoming().criadoEm == existing().criadoEm &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'atualizadoEm']);
+
+      allow delete: if isSignedIn() && isValidId(setorId);
+    }
+
+    match /users/{userId}/produtos/{produtoId} {
+      allow get: if (isOwner(userId) || isAdminOrDev()) && isValidId(produtoId);
+      allow list: if isOwner(userId) || isAdminOrDev();
+
+      allow create: if (isOwner(userId) || isAdminOrDev()) &&
                        isValidId(produtoId) &&
                        incoming().keys().hasAll(['userId', 'sku', 'nomeItem', 'criadoEm', 'atualizadoEm']) &&
                        incoming().keys().hasOnly(['userId', 'sku', 'nomeItem', 'criadoPorNome', 'criadoPorEmail', 'criadoEm', 'atualizadoEm']) &&
                        isValidProdutoCatalogo(incoming(), userId);
 
-      allow update: if (isOwner(userId) || isAdmin()) &&
+      allow update: if (isOwner(userId) || isAdminOrDev()) &&
                        isValidId(produtoId) &&
                        isValidProdutoCatalogo(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().criadoEm == existing().criadoEm &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'nomeItem', 'atualizadoEm']);
 
-      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(produtoId);
+      allow delete: if (isOwner(userId) || isAdminOrDev()) && isValidId(produtoId);
     }
 
     match /users/{userId}/setores/{setorId} {
-      allow get: if (isOwner(userId) || isAdmin()) && isValidId(setorId);
-      allow list: if isOwner(userId) || isAdmin();
+      allow get: if (isOwner(userId) || isAdminOrDev()) && isValidId(setorId);
+      allow list: if isOwner(userId) || isAdminOrDev();
 
-      allow create: if (isOwner(userId) || isAdmin()) &&
+      allow create: if (isOwner(userId) || isAdminOrDev()) &&
                        isValidId(setorId) &&
                        incoming().keys().hasAll(['userId', 'nome', 'criadoEm']) &&
                        incoming().keys().hasOnly(['userId', 'nome', 'criadoEm']) &&
                        isValidSetorCadastrado(incoming(), userId);
 
       allow update: if false;
-      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(setorId);
+      allow delete: if (isOwner(userId) || isAdminOrDev()) && isValidId(setorId);
     }
 
     match /contas_conectadas/{userId} {
-      allow get: if isOwner(userId) || isAdmin();
-      allow list: if isAdmin();
+      allow get: if isOwner(userId) || isAdminOrDev();
+      allow list: if isAdminOrDev();
 
-      allow create, update: if isOwner(userId) &&
-                               incoming().keys().hasAll(['userId', 'nome', 'email', 'ultimoAcessoEm']) &&
-                               incoming().keys().hasOnly(['userId', 'nome', 'email', 'ultimoAcessoEm']) &&
-                               isValidContaConectada(incoming(), userId);
+      allow create: if isOwner(userId) &&
+                       incoming().keys().hasAll(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                       incoming().keys().hasOnly(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                       isValidContaConectada(incoming(), userId) &&
+                       incoming().cargo == (isDev() ? 'DEV' : 'USUARIO');
 
-      allow delete: if isAdmin();
+      allow update: if (isOwner(userId) &&
+                        incoming().keys().hasAll(['userId', 'nome', 'email', 'ultimoAcessoEm']) &&
+                        incoming().keys().hasOnly(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                        isValidContaConectada(incoming(), userId) &&
+                        incoming().userId == existing().userId &&
+                        (
+                          incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'email', 'ultimoAcessoEm']) ||
+                          (isDev() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                           incoming().get('cargo', '') == 'DEV')
+                        )) ||
+                       (isDev() &&
+                        !isOwner(userId) &&
+                        isValidContaConectada(incoming(), userId) &&
+                        incoming().userId == existing().userId &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['cargo']) &&
+                        incoming().cargo in ['ADMIN', 'USUARIO'] &&
+                        existing().get('email', '').lower() != 'henrysilva1707@gmail.com');
+
+      allow delete: if isDev();
     }
 
     match /configuracoes/{configId} {
-      allow get: if isSignedIn() && configId == 'atualizacoes';
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && configId in ['atualizacoes', 'setores_seed'];
+      allow list: if isDev();
 
-      allow create, update: if isAdmin() &&
+      allow create, update: if isDev() &&
                                configId == 'atualizacoes' &&
                                incoming().keys().hasAll(['githubRepo', 'atualizadoEm']) &&
                                incoming().keys().hasOnly(['githubRepo', 'atualizadoPorEmail', 'atualizadoEm']) &&
                                isValidAtualizacaoConfig(incoming());
 
-      allow delete: if isAdmin() && configId == 'atualizacoes';
+      allow create: if isSignedIn() &&
+                       configId == 'setores_seed' &&
+                       incoming().keys().hasAll(['initialized', 'atualizadoEm']) &&
+                       incoming().keys().hasOnly(['initialized', 'atualizadoEm']) &&
+                       incoming().initialized == true &&
+                       incoming().atualizadoEm is timestamp &&
+                       incoming().atualizadoEm <= request.time;
+
+      allow delete: if isDev() && configId == 'atualizacoes';
     }
   }
 }

@@ -39,10 +39,13 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Domain
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -161,6 +164,7 @@ fun RegistrosListScreen(
     val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
     val contasConectadas by viewModel.contasConectadas.collectAsStateWithLifecycle()
     val selectedContaUserId by viewModel.selectedContaUserId.collectAsStateWithLifecycle()
+    val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val showUpdatePromptDialog by viewModel.showUpdatePromptDialog.collectAsStateWithLifecycle()
     val pendingApkInstall by viewModel.pendingApkInstall.collectAsStateWithLifecycle()
@@ -275,7 +279,7 @@ fun RegistrosListScreen(
         ExcluirRegistroConfirmDialog(
             resumo = target,
             isSubmitting = isSubmitting,
-            showCreator = viewModel.isAdmin,
+            showCreator = canManageOtherAccounts,
             onDismiss = { registroParaExcluir = null },
             onConfirmDelete = {
                 viewModel.excluirRegistroDiarioCompleto(
@@ -403,7 +407,7 @@ fun RegistrosListScreen(
     if (showAtualizacoesSheet) {
         AtualizacoesGitHubBottomSheet(
             updateState = updateState,
-            isAdmin = viewModel.isAdmin,
+            isAdmin = viewModel.isDev,
             onDismiss = { showAtualizacoesSheet = false },
             onVerificarAgora = { viewModel.verificarAtualizacoes(silent = false) },
             onBaixarAtualizacao = { viewModel.baixarEInstalarAtualizacao() },
@@ -486,6 +490,9 @@ fun RegistrosListScreen(
             onAdicionarSetor = { nome, onDone ->
                 viewModel.cadastrarSetor(nome, onDone)
             },
+            onEditarSetor = { id, novoNome, onDone ->
+                viewModel.atualizarSetor(id, novoNome, onDone)
+            },
             onExcluirSetor = { id ->
                 viewModel.excluirSetor(id)
             },
@@ -519,42 +526,20 @@ fun RegistrosListScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            val contaSelecionadaTopBar = remember(contasConectadas, selectedContaUserId) {
-                selectedContaUserId?.let { uid -> contasConectadas.firstOrNull { it.userId == uid } }
-            }
-            val visualizandoOutraConta = viewModel.isAdmin && selectedContaUserId != viewModel.currentUserId
+            val visualizandoOutraConta = canManageOtherAccounts && selectedContaUserId != viewModel.currentUserId
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = "REGISTROS",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (viewModel.isAdmin) {
-                            val subtituloAdmin = when {
-                                selectedContaUserId == viewModel.currentUserId -> "Admin • Meus registros"
-                                selectedContaUserId == null -> "Admin • Todas as contas"
-                                else -> "Admin • ${contaSelecionadaTopBar?.tituloDisplay ?: "Outra conta"}"
-                            }
-                            Text(
-                                text = subtituloAdmin,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clickable(onClick = onAbrirContasClick)
-                                    .testTag("admin_mode_badge"),
-                            )
-                        }
-                    }
+                    Text(
+                        text = "REGISTROS",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
                 actions = {
-                    if (viewModel.isAdmin) {
+                    if (canManageOtherAccounts) {
                         IconButton(
                             onClick = onAbrirContasClick,
                             modifier = Modifier.testTag("menu_contas_icon_button"),
@@ -628,7 +613,7 @@ fun RegistrosListScreen(
                                     },
                                 )
                             }
-                            if (viewModel.isAdmin) {
+                            if (canManageOtherAccounts) {
                                 DropdownMenuItem(
                                     text = { Text("Contas conectadas") },
                                     leadingIcon = { Icon(Icons.Outlined.ManageAccounts, contentDescription = null) },
@@ -776,7 +761,7 @@ fun RegistrosListScreen(
 
                     is UiState.Success -> {
                         val allRegistros = state.data
-                        val visualizandoOutraConta = viewModel.isAdmin && selectedContaUserId != viewModel.currentUserId
+                        val visualizandoOutraConta = canManageOtherAccounts && selectedContaUserId != viewModel.currentUserId
                         val registrosDaContaAtual = remember(allRegistros, selectedContaUserId) {
                             val targetUid = selectedContaUserId?.trim()?.takeIf { it.isNotBlank() }
                             if (targetUid == null) {
@@ -791,7 +776,7 @@ fun RegistrosListScreen(
                             anchorDateIso,
                             periodoSelecionado,
                             apenasPeriodoFocado,
-                            viewModel.isAdmin,
+                            canManageOtherAccounts,
                             selectedContaUserId,
                         ) {
                             filtrarRegistrosComResumo(
@@ -800,7 +785,7 @@ fun RegistrosListScreen(
                                 anchorIso = anchorDateIso,
                                 modo = periodoSelecionado,
                                 apenasPeriodoFocado = apenasPeriodoFocado,
-                                isAdmin = viewModel.isAdmin,
+                                isAdmin = canManageOtherAccounts,
                                 contaUserId = selectedContaUserId,
                             )
                         }
@@ -821,7 +806,6 @@ fun RegistrosListScreen(
                                         contas = contasConectadas,
                                         selectedContaUserId = selectedContaUserId,
                                         totalRegistros = allRegistros.size,
-                                        onAbrirMenuContas = onAbrirContasClick,
                                         onLimparContaFiltro = { viewModel.voltarParaMeusRegistros() },
                                     )
                                 }
@@ -1554,111 +1538,238 @@ private fun BackupRestoreBottomSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GerenciarSetoresBottomSheet(
+fun GerenciarSetoresBottomSheet(
     setoresCustomizados: List<SetorCadastrado>,
     actionError: String?,
     onDismiss: () -> Unit,
     onAdicionarSetor: (String, () -> Unit) -> Unit,
+    onEditarSetor: (String, String, () -> Unit) -> Unit = { _, _, _ -> },
     onExcluirSetor: (String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var novoSetorNome by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        GerenciarSetoresContent(
+            setores = setoresCustomizados,
+            actionError = actionError,
+            onAdicionarSetor = onAdicionarSetor,
+            onEditarSetor = onEditarSetor,
+            onExcluirSetor = onExcluirSetor,
+        )
+    }
+}
+
+@Composable
+fun GerenciarSetoresContent(
+    setores: List<SetorCadastrado>,
+    actionError: String?,
+    onAdicionarSetor: (String, () -> Unit) -> Unit,
+    onEditarSetor: (String, String, () -> Unit) -> Unit,
+    onExcluirSetor: (String) -> Unit,
+) {
+    var novoSetorNome by remember { mutableStateOf("") }
+    var setorParaEditar by remember { mutableStateOf<SetorCadastrado?>(null) }
+    var editarSetorNome by remember { mutableStateOf("") }
+    var setorParaExcluir by remember { mutableStateOf<SetorCadastrado?>(null) }
+
+    if (setorParaEditar != null) {
+        val target = setorParaEditar!!
+        AlertDialog(
+            onDismissRequest = { setorParaEditar = null },
+            title = { Text("Editar setor") },
+            text = {
+                OutlinedTextField(
+                    value = editarSetorNome,
+                    onValueChange = {
+                        editarSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                    },
+                    label = { Text("Nome do setor") },
+                    supportingText = {
+                        Text("${editarSetorNome.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("editar_setor_input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onEditarSetor(target.id, editarSetorNome) {
+                            setorParaEditar = null
+                        }
+                    },
+                    enabled = editarSetorNome.trim().length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH,
+                    modifier = Modifier.testTag("salvar_editar_setor_button"),
+                ) {
+                    Text("Salvar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { setorParaEditar = null }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
+    if (setorParaExcluir != null) {
+        val target = setorParaExcluir!!
+        AlertDialog(
+            onDismissRequest = { setorParaExcluir = null },
+            title = { Text("Excluir setor?") },
+            text = {
+                Text("Remover \"${target.nome}\" da lista de setores disponíveis? Registros antigos continuarão preservados.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onExcluirSetor(target.id)
+                        setorParaExcluir = null
+                    },
+                    modifier = Modifier.testTag("confirmar_excluir_setor_button"),
+                ) {
+                    Text("Excluir", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { setorParaExcluir = null }) {
+                    Text("Cancelar")
+                }
+            },
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+            .testTag("gerenciar_setores_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = "Setores Cadastrados",
                 style = MaterialTheme.typography.titleLarge,
             )
+            Text(
+                text = "Adicione, edite ou remova setores compartilhados entre as contas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = novoSetorNome,
-                    onValueChange = {
-                        novoSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
-                    },
-                    label = { Text("Novo setor") },
-                    placeholder = { Text("Ex.: Paletização") },
-                    supportingText = {
-                        Text("${novoSetorNome.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
-                    },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(
-                    onClick = {
-                        onAdicionarSetor(novoSetorNome) {
-                            novoSetorNome = ""
-                        }
-                    },
-                    modifier = Modifier.height(52.dp),
-                ) {
-                    Text("Adicionar")
-                }
-            }
-
-            if (actionError != null) {
-                Text(
-                    text = actionError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TurnoLogDefaults.setoresPadrao.forEach { padrao ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(text = padrao, style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                text = "Padrão",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = novoSetorNome,
+                onValueChange = {
+                    novoSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                },
+                label = { Text("Novo setor") },
+                placeholder = { Text("Ex.: Paletização") },
+                supportingText = {
+                    Text("${novoSetorNome.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("novo_setor_input"),
+            )
+            OutlinedButton(
+                onClick = {
+                    onAdicionarSetor(novoSetorNome) {
+                        novoSetorNome = ""
                     }
-                }
+                },
+                modifier = Modifier
+                    .height(52.dp)
+                    .testTag("adicionar_setor_button"),
+            ) {
+                Text("Adicionar")
+            }
+        }
 
-                setoresCustomizados.forEach { setor ->
+        if (actionError != null) {
+            Text(
+                text = actionError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("setores_error_text"),
+            )
+        }
+
+        if (setores.isEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Nenhum setor cadastrado no momento.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp),
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                setores.forEach { setor ->
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("setor_item_${setor.id}"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(text = setor.nome, style = MaterialTheme.typography.bodyLarge)
-                            IconButton(onClick = { onExcluirSetor(setor.id) }) {
-                                Icon(
-                                    imageVector = Icons.Filled.DeleteOutline,
-                                    contentDescription = "Remover setor ${setor.nome}",
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
+                            Text(
+                                text = setor.nome,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        editarSetorNome = setor.nome
+                                        setorParaEditar = setor
+                                    },
+                                    modifier = Modifier.testTag("editar_setor_${setor.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = "Editar setor ${setor.nome}",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { setorParaExcluir = setor },
+                                    modifier = Modifier.testTag("excluir_setor_${setor.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Remover setor ${setor.nome}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                     }

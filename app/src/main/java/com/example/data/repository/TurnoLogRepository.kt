@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.R
 import com.example.data.OperationType
 import com.example.data.handleFirestoreError
+import com.example.data.model.CargoPermissao
 import com.example.data.model.ContaConectada
 import com.example.data.model.DeletedRegistroSnapshot
 import com.example.data.model.Movimentacao
@@ -52,6 +53,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.Normalizer
 import java.util.UUID
 
 private const val SERVER_ACK_TIMEOUT_MS = 2500L
@@ -179,8 +181,22 @@ class TurnoLogRepository(
         Result.failure(e)
     }
 
-    private fun isCurrentUserAdmin(): Boolean =
-        TurnoLogDefaults.isAdminEmail(auth.currentUser?.email)
+    private fun isCurrentUserDev(): Boolean =
+        TurnoLogDefaults.isDevEmail(auth.currentUser?.email)
+
+    private suspend fun isCurrentUserAdminOrDev(): Boolean {
+        if (isCurrentUserDev()) return true
+        val uid = auth.currentUser?.uid ?: return false
+        return try {
+            val docRef = db.collection("contas_conectadas").document(uid)
+            val snap = getDocumentOfflineSafe(docRef)
+            snap.exists() && CargoPermissao.fromCode(snap.getString("cargo")) == CargoPermissao.ADMIN
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun resolveCurrentUserAuthor(): Pair<String, String> {
         val user = auth.currentUser ?: return "" to ""
@@ -301,7 +317,7 @@ class TurnoLogRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && (auth.currentUser?.uid == userId || isCurrentUserAdmin())) {
+                    if (exceptionToLog != null && (auth.currentUser?.uid == userId || isCurrentUserAdminOrDev())) {
                         handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path, auth)
                     }
                     throw error
@@ -331,7 +347,7 @@ class TurnoLogRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && (auth.currentUser?.uid == userId || isCurrentUserAdmin())) {
+                    if (exceptionToLog != null && (auth.currentUser?.uid == userId || isCurrentUserAdminOrDev())) {
                         handleFirestoreError(exceptionToLog, OperationType.LIST, collectionRef.path, auth)
                     }
                     throw error
@@ -347,7 +363,7 @@ class TurnoLogRepository(
             collectionRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
                     updatePendingPaths(scopeKey, snapshot)
-                    val admin = isCurrentUserAdmin()
+                    val admin = isCurrentUserAdminOrDev()
                     val currentUid = auth.currentUser?.uid
                     val (ownNome, ownEmail) = resolveCurrentUserAuthor()
                     snapshot.toObjects(
@@ -384,9 +400,10 @@ class TurnoLogRepository(
         )
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun observeSetores(userId: String): Flow<List<SetorCadastrado>> = flow {
-        val collectionRef = db.collection("users").document(userId).collection("setores")
-        val scopeKey = "setores_${userId}_${UUID.randomUUID()}"
+        val collectionRef = db.collection("setores")
+        val scopeKey = "setores_global_${UUID.randomUUID()}"
         emitAll(
             collectionRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
@@ -404,7 +421,7 @@ class TurnoLogRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                    if (exceptionToLog != null && auth.currentUser != null) {
                         handleFirestoreError(exceptionToLog, OperationType.LIST, collectionRef.path, auth)
                     }
                     throw error
@@ -827,6 +844,25 @@ class TurnoLogRepository(
         }
     }
 
+    suspend fun getMovimentacoesFromLocalCache(
+        registroDiarioId: String,
+        ownerUserId: String? = null,
+    ): List<Movimentacao> {
+        val uid = auth.currentUser?.uid ?: return emptyList()
+        if (!isSafeDocId(registroDiarioId)) return emptyList()
+        val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
+        val collectionRef = db.collection("users").document(targetUid)
+            .collection("registros_diarios").document(registroDiarioId)
+            .collection("movimentacoes")
+        return runCatching {
+            val snap = collectionRef.get(Source.CACHE).await()
+            snap.toObjects(
+                Movimentacao::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedByDescending { it.lancadoEm ?: Timestamp(0, 0) }
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun excluirMovimentacao(
         registroDiarioId: String,
         movimentacaoId: String,
@@ -1050,25 +1086,76 @@ class TurnoLogRepository(
                 )
             )
         }
-        val docRef = db.collection("users").document(uid).collection("setores").document()
-        val payload = mapOf(
-            "userId" to uid,
-            "nome" to trimmedNome,
-            "criadoEm" to FieldValue.serverTimestamp(),
-        )
+        val collectionRef = db.collection("setores")
         return try {
+            val existing = getQuerySnapshotOfflineSafe(collectionRef)
+                .toObjects(SetorCadastrado::class.java)
+            if (existing.any { it.nome.trim().equals(trimmedNome, ignoreCase = true) }) {
+                return Result.failure(IllegalArgumentException("Já existe um setor cadastrado com o nome \"$trimmedNome\"."))
+            }
+            val docRef = collectionRef.document()
+            val payload = mapOf(
+                "userId" to uid,
+                "nome" to trimmedNome,
+                "criadoEm" to FieldValue.serverTimestamp(),
+                "atualizadoEm" to FieldValue.serverTimestamp(),
+            )
             commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path, auth)
+            handleFirestoreError(e, OperationType.CREATE, collectionRef.path, auth)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun atualizarSetor(setorId: String, novoNome: String): Result<Unit> {
+        try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!isSafeDocId(setorId)) {
+            return Result.failure(IllegalArgumentException("ID do setor inválido para edição."))
+        }
+        val trimmedNome = novoNome.trim()
+        if (trimmedNome.length !in TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH..TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "O nome do setor deve ter entre ${TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH} e ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
+                )
+            )
+        }
+        val collectionRef = db.collection("setores")
+        val docRef = collectionRef.document(setorId)
+        return try {
+            val existing = getQuerySnapshotOfflineSafe(collectionRef)
+                .toObjects(SetorCadastrado::class.java)
+            if (existing.any { it.id != setorId && it.nome.trim().equals(trimmedNome, ignoreCase = true) }) {
+                return Result.failure(IllegalArgumentException("Já existe outro setor cadastrado com o nome \"$trimmedNome\"."))
+            }
+            commitWriteOfflineSafe(
+                docRef.update(
+                    mapOf(
+                        "nome" to trimmedNome,
+                        "atualizadoEm" to FieldValue.serverTimestamp(),
+                    )
+                ),
+                OperationType.UPDATE,
+                docRef.path,
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path, auth)
             Result.failure(e)
         }
     }
 
     suspend fun excluirSetor(setorId: String): Result<Unit> {
-        val uid = try {
+        try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
@@ -1076,7 +1163,7 @@ class TurnoLogRepository(
         if (!isSafeDocId(setorId)) {
             return Result.failure(IllegalArgumentException("ID do setor inválido."))
         }
-        val docRef = db.collection("users").document(uid).collection("setores").document(setorId)
+        val docRef = db.collection("setores").document(setorId)
         return try {
             commitWriteOfflineSafe(docRef.delete(), OperationType.DELETE, docRef.path)
             Result.success(Unit)
@@ -1084,6 +1171,107 @@ class TurnoLogRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docRef.path, auth)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun migrarSetoresLocaisEPadroesParaGlobal(): Result<Int> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val legacyCol = db.collection("users").document(uid).collection("setores")
+        val globalCol = db.collection("setores")
+        val seedDocRef = db.collection("configuracoes").document("setores_seed")
+        return try {
+            val legacySnap = getQuerySnapshotOfflineSafe(legacyCol)
+            val globalSnap = getQuerySnapshotOfflineSafe(globalCol)
+            val existingNames = globalSnap.toObjects(SetorCadastrado::class.java)
+                .map { it.nome.trim().lowercase() }
+                .toMutableSet()
+            var migrated = 0
+
+            for (legacyDoc in legacySnap.documents) {
+                val setor = legacyDoc.toObject(
+                    SetorCadastrado::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                )
+                val nome = setor?.nome?.trim().orEmpty()
+                if (nome.length in TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH..TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH &&
+                    existingNames.add(nome.lowercase())
+                ) {
+                    val targetRef = if (!getDocumentOfflineSafe(globalCol.document(legacyDoc.id)).exists()) {
+                        globalCol.document(legacyDoc.id)
+                    } else {
+                        globalCol.document()
+                    }
+                    val criadoEmValue: Any = if (legacyDoc.metadata.hasPendingWrites() || setor?.criadoEm == null) {
+                        FieldValue.serverTimestamp()
+                    } else {
+                        setor.criadoEm
+                    }
+                    commitWriteOfflineSafe(
+                        targetRef.set(
+                            mapOf(
+                                "userId" to uid,
+                                "nome" to nome,
+                                "criadoEm" to criadoEmValue,
+                                "atualizadoEm" to FieldValue.serverTimestamp(),
+                            )
+                        ),
+                        OperationType.CREATE,
+                        targetRef.path,
+                    )
+                    migrated++
+                }
+                commitWriteOfflineSafe(
+                    legacyDoc.reference.delete(),
+                    OperationType.DELETE,
+                    legacyDoc.reference.path,
+                )
+            }
+
+            val seedSnap = getDocumentOfflineSafe(seedDocRef)
+            if (!seedSnap.exists()) {
+                for (padrao in TurnoLogDefaults.setoresPadrao) {
+                    if (existingNames.add(padrao.trim().lowercase())) {
+                        val docId = buildDefaultSetorDocId(padrao)
+                        val targetRef = globalCol.document(docId)
+                        if (!getDocumentOfflineSafe(targetRef).exists()) {
+                            commitWriteOfflineSafe(
+                                targetRef.set(
+                                    mapOf(
+                                        "userId" to uid,
+                                        "nome" to padrao,
+                                        "criadoEm" to FieldValue.serverTimestamp(),
+                                        "atualizadoEm" to FieldValue.serverTimestamp(),
+                                    )
+                                ),
+                                OperationType.CREATE,
+                                targetRef.path,
+                            )
+                            migrated++
+                        }
+                    }
+                }
+                commitWriteOfflineSafe(
+                    seedDocRef.set(
+                        mapOf(
+                            "initialized" to true,
+                            "atualizadoEm" to FieldValue.serverTimestamp(),
+                        )
+                    ),
+                    OperationType.CREATE,
+                    seedDocRef.path,
+                )
+            }
+
+            Result.success(migrated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, globalCol.path, auth)
             Result.failure(e)
         }
     }
@@ -1096,19 +1284,104 @@ class TurnoLogRepository(
         }
         val (nome, email) = resolveCurrentUserAuthor()
         val docRef = db.collection("contas_conectadas").document(uid)
-        val payload = mapOf(
-            "userId" to uid,
-            "nome" to nome,
-            "email" to email,
-            "ultimoAcessoEm" to FieldValue.serverTimestamp(),
-        )
+        val isDev = isCurrentUserDev()
         return try {
-            commitWriteOfflineSafe(docRef.set(payload), OperationType.WRITE, docRef.path)
+            val snap = getDocumentOfflineSafe(docRef)
+            if (!snap.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "nome" to nome,
+                    "email" to email,
+                    "cargo" to (if (isDev) CargoPermissao.DEV.code else CargoPermissao.USUARIO.code),
+                    "ultimoAcessoEm" to FieldValue.serverTimestamp(),
+                )
+                commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            } else {
+                val updates = mutableMapOf<String, Any>(
+                    "nome" to nome,
+                    "email" to email,
+                    "ultimoAcessoEm" to FieldValue.serverTimestamp(),
+                )
+                if (isDev && snap.getString("cargo") != CargoPermissao.DEV.code) {
+                    updates["cargo"] = CargoPermissao.DEV.code
+                }
+                commitWriteOfflineSafe(docRef.update(updates), OperationType.UPDATE, docRef.path)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path, auth)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMinhaContaConectada(userId: String): Flow<ContaConectada?> = flow {
+        val docRef = db.collection("contas_conectadas").document(userId)
+        emitAll(
+            docRef.snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            ContaConectada::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .distinctUntilChanged()
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path, auth)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun atualizarCargoConta(
+        targetUserId: String,
+        novoCargo: CargoPermissao,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!isCurrentUserDev()) {
+            return Result.failure(IllegalAccessException("Somente a conta DEV pode gerenciar permissões de usuários."))
+        }
+        if (!isSafeDocId(targetUserId)) {
+            return Result.failure(IllegalArgumentException("Identificador da conta inválido."))
+        }
+        if (targetUserId == uid) {
+            return Result.failure(IllegalArgumentException("Não é possível alterar o cargo da conta DEV principal."))
+        }
+        if (novoCargo == CargoPermissao.DEV) {
+            return Result.failure(IllegalArgumentException("A tag DEV é exclusiva da conta principal."))
+        }
+        val docRef = db.collection("contas_conectadas").document(targetUserId)
+        return try {
+            val snap = getDocumentOfflineSafe(docRef)
+            if (snap.exists() && TurnoLogDefaults.isDevEmail(snap.getString("email"))) {
+                return Result.failure(IllegalArgumentException("A tag DEV não pode ser removida da conta principal."))
+            }
+            commitWriteOfflineSafe(
+                docRef.update(mapOf("cargo" to novoCargo.code)),
+                OperationType.UPDATE,
+                docRef.path,
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path, auth)
             Result.failure(e)
         }
     }
@@ -1207,7 +1480,7 @@ class TurnoLogRepository(
             return Result.failure(e)
         }
         val userRef = db.collection("users").document(uid)
-        val admin = isCurrentUserAdmin()
+        val admin = isCurrentUserAdminOrDev()
         return try {
             val registrosQuery: Query = if (admin) {
                 db.collectionGroup("registros_diarios")
@@ -1216,7 +1489,7 @@ class TurnoLogRepository(
             }
             val registrosSnap = getQuerySnapshotOfflineSafe(registrosQuery)
             val produtosSnap = getQuerySnapshotOfflineSafe(db.collection("produtos"))
-            val setoresSnap = getQuerySnapshotOfflineSafe(userRef.collection("setores"))
+            val setoresSnap = getQuerySnapshotOfflineSafe(db.collection("setores"))
 
             val registrosArray = JSONArray()
             for (regDoc in registrosSnap.documents) {
@@ -1375,7 +1648,8 @@ class TurnoLogRepository(
                 }
             }
 
-            val existingSetores = getQuerySnapshotOfflineSafe(userRef.collection("setores"))
+            val globalSetoresCol = db.collection("setores")
+            val existingSetores = getQuerySnapshotOfflineSafe(globalSetoresCol)
                 .toObjects(SetorCadastrado::class.java)
             val existingSetorNames = existingSetores.map { it.nome.trim().lowercase() }.toMutableSet()
 
@@ -1389,13 +1663,19 @@ class TurnoLogRepository(
                     continue
                 }
                 try {
-                    val setorRef = userRef.collection("setores").document()
+                    val docId = obj.optString("id").takeIf { isSafeDocId(it) }
+                    val setorRef = if (docId != null && !getDocumentOfflineSafe(globalSetoresCol.document(docId)).exists()) {
+                        globalSetoresCol.document(docId)
+                    } else {
+                        globalSetoresCol.document()
+                    }
                     commitWriteOfflineSafe(
                         setorRef.set(
                             mapOf(
                                 "userId" to uid,
                                 "nome" to nome,
                                 "criadoEm" to FieldValue.serverTimestamp(),
+                                "atualizadoEm" to FieldValue.serverTimestamp(),
                             )
                         ),
                         OperationType.CREATE,
@@ -1578,6 +1858,13 @@ class TurnoLogRepository(
         if (normalized.paleteMp.isNotBlank()) payload["paleteMp"] = normalized.paleteMp
         if (normalized.sscc.isNotBlank()) payload["sscc"] = normalized.sscc
         if (normalized.codigoBarras.isNotBlank()) payload["codigoBarras"] = normalized.codigoBarras
+    }
+
+    private fun buildDefaultSetorDocId(nome: String): String {
+        val noDiacritics = Normalizer.normalize(nome.trim().lowercase(), Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        val slug = noDiacritics.replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        return "padrao_${slug.ifBlank { "setor" }}"
     }
 
     private fun isSafeDocId(id: String): Boolean =
