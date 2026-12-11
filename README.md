@@ -17,14 +17,6 @@
   <img src="https://img.shields.io/badge/%F0%9F%93%A5%20Baixar%20a%20%C3%BAltima%20vers%C3%A3o-v1.1.8%20(APK)-006D77?style=for-the-badge&logo=android&logoColor=white&labelColor=0F4C5C" alt="📥 Baixar a última versão" height="46" />
 </a>
 
-<p>
-  <sub>
-    <a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.1.8/CrusoeFoods.apk">📥 Download direto: <strong>CrusoeFoods.apk (v1.1.8)</strong></a>
-    &nbsp;•&nbsp;
-    <a href="https://github.com/byhenriquesilva/CrusoeFoods/releases">📋 Ver todas as versões</a>
-  </sub>
-</p>
-
 <br/>
 
 Aplicativo Android desenvolvido para agilizar o registro diário de **Saídas** e **Retornos** de paletes por turno e setor, com scanner inteligente por câmera, operação offline com sincronização automática e geração de relatórios formatados em Excel e Word.
@@ -99,6 +91,6 @@ Se este projeto foi útil para você, deixe uma ⭐ no repositório!
 
 <br/>
 
-Feito com 💚 por <a href="https://github.com/byhenriquesilva"><strong>Henrique Silva</strong></a>
+Feito com 💙 por <a href="https://github.com/byhenriquesilva"><strong>Henrique Silva</strong></a>
 
 </div>
