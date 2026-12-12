@@ -6,6 +6,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.graphics.Bitmap
+import com.example.data.export.ConsolidatedExportScope
+import com.example.data.export.ConsolidatedRegistroEntry
 import com.example.data.export.ExportFormat
 import com.example.data.export.ExportedReportFile
 import com.example.data.export.ReportExporter
@@ -24,7 +26,7 @@ import com.example.data.model.SkuAgrupado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
-import com.example.BuildConfig
+import com.crusoefoods.BuildConfig
 import com.example.data.model.CargoPermissao
 import com.example.data.model.agruparMovimentacoesPorSkuELote
 import com.example.data.model.construirResumoContasConectadas
@@ -33,6 +35,7 @@ import com.example.data.model.encontrarMovimentacaoDuplicadaParaLancamento
 import com.example.data.model.encontrarPaleteConhecidoPorSscc
 import com.example.data.repository.BackupRestoreSummary
 import com.example.data.repository.TurnoLogRepository
+import com.example.data.scanner.ContinuousScanItem
 import com.example.data.scanner.HybridPalletSheetAnalyzer
 import com.example.data.scanner.PalletSheetAnalyzer
 import com.example.data.scanner.ParsedGs1Barcode
@@ -61,6 +64,9 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -326,8 +332,14 @@ class TurnoLogViewModel(
     private val _scanError = MutableStateFlow<String?>(null)
     val scanError: StateFlow<String?> = _scanError.asStateFlow()
 
+    private val _continuousScanQueue = MutableStateFlow<List<ContinuousScanItem>>(emptyList())
+    val continuousScanQueue: StateFlow<List<ContinuousScanItem>> = _continuousScanQueue.asStateFlow()
+
     private val _exportState = MutableStateFlow<ExportUiState>(ExportUiState.Idle)
     val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
+
+    private val _updatingCargoUserId = MutableStateFlow<String?>(null)
+    val updatingCargoUserId: StateFlow<String?> = _updatingCargoUserId.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = isOnlineFlow
         .distinctUntilChanged()
@@ -890,6 +902,272 @@ class TurnoLogViewModel(
         }
     }
 
+    fun limparFilaEscaneamentoContinuo() {
+        _continuousScanQueue.value = emptyList()
+    }
+
+    fun removerItemEscaneamentoContinuo(localId: String) {
+        _continuousScanQueue.update { list -> list.filterNot { it.localId == localId } }
+    }
+
+    fun atualizarItemEscaneamentoContinuo(
+        localId: String,
+        sku: String,
+        descricao: String,
+        lote: String,
+        quantidade: Long,
+        numeroPaletes: Long = 1L,
+        produtoId: String = "",
+        palletDetails: PalletDetails = PalletDetails(),
+    ) {
+        _continuousScanQueue.update { list ->
+            list.map { item ->
+                if (item.localId == localId) {
+                    item.copy(
+                        sku = sku.trim().uppercase(),
+                        descricao = descricao.trim(),
+                        lote = lote.trim().uppercase(),
+                        quantidade = quantidade,
+                        numeroPaletes = numeroPaletes.coerceIn(
+                            TurnoLogLimits.MIN_PALETES,
+                            TurnoLogLimits.MAX_PALETES,
+                        ),
+                        produtoId = produtoId,
+                        palletDetails = palletDetails.normalized(),
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+    }
+
+    fun escanearParaFilaContinua(
+        registroDiarioId: String,
+        tipo: TipoMovimentacao,
+        bitmap: Bitmap,
+        ownerUserId: String = currentUserId,
+        movimentacoesExistentes: List<Movimentacao>? = null,
+        liveBarcode: ParsedGs1Barcode? = null,
+        onAdded: (ContinuousScanItem) -> Unit,
+    ) {
+        if (_isScanningPallet.value || _isSubmitting.value) return
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
+        _isScanningPallet.value = true
+        _scanError.value = null
+        _actionError.value = null
+        viewModelScope.launch {
+            try {
+                val scanResult = palletSheetAnalyzer.analyzePalletSheet(
+                    bitmap = bitmap,
+                    isOnline = isOnline.value,
+                    liveBarcode = liveBarcode,
+                    catalogoProdutos = produtosCatalogo.value,
+                )
+                scanResult.onFailure { err ->
+                    _scanError.value = err.localizedMessage ?: "Não foi possível ler os dados da folha."
+                }.onSuccess { scanned ->
+                    val matchedProduto = produtosCatalogo.value.firstOrNull {
+                        it.sku.trim().equals(scanned.referencia, ignoreCase = true)
+                    }
+                    val resolvedDesc = scanned.descricao.ifBlank {
+                        matchedProduto?.nomeItem.orEmpty()
+                    }
+                    val existentesDb = movimentacoesExistentes
+                        ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
+                            .getOrDefault(emptyList())
+                    val filaAtualComoMovs = _continuousScanQueue.value.map { it.toMovimentacao() }
+                    val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
+                        existentes = existentesDb + filaAtualComoMovs,
+                        tipo = tipo,
+                        descricao = resolvedDesc,
+                        lote = scanned.lote,
+                        numeroOrdem = scanned.palletDetails.numeroOrdem,
+                        sscc = scanned.palletDetails.sscc,
+                        codigoBarras = scanned.palletDetails.codigoBarras,
+                    )
+                    if (duplicada != null) {
+                        _scanError.value = DUPLICATE_PALLET_MESSAGE
+                        return@onSuccess
+                    }
+
+                    val item = ContinuousScanItem(
+                        tipo = tipo,
+                        sku = scanned.referencia,
+                        descricao = resolvedDesc,
+                        lote = scanned.lote,
+                        quantidade = scanned.quantidade.coerceAtLeast(0L),
+                        numeroPaletes = 1L,
+                        produtoId = matchedProduto?.id.orEmpty(),
+                        palletDetails = scanned.palletDetails,
+                        matchedBySscc = liveBarcode?.hasSscc == true,
+                    )
+                    _continuousScanQueue.update { it + item }
+                    onAdded(item)
+                }
+            } finally {
+                _isScanningPallet.value = false
+            }
+        }
+    }
+
+    fun adicionarBarcodeNaFilaContinua(
+        registroDiarioId: String,
+        tipo: TipoMovimentacao,
+        barcode: ParsedGs1Barcode,
+        matchedKnownMovimentacao: Movimentacao? = null,
+        ownerUserId: String = currentUserId,
+        movimentacoesExistentes: List<Movimentacao>? = null,
+        onAdded: (ContinuousScanItem) -> Unit,
+    ) {
+        if (_isScanningPallet.value || _isSubmitting.value) return
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
+        _isScanningPallet.value = true
+        _scanError.value = null
+        _actionError.value = null
+        viewModelScope.launch {
+            try {
+                val existentesDb = movimentacoesExistentes
+                    ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
+                        .getOrDefault(emptyList())
+                val filaAtualComoMovs = _continuousScanQueue.value.map { it.toMovimentacao() }
+                val todasExistentes = existentesDb + filaAtualComoMovs
+
+                val known = matchedKnownMovimentacao ?: encontrarPaleteConhecidoPorSscc(
+                    existentes = todasExistentes,
+                    sscc = barcode.sscc,
+                    codigoBarras = barcode.displayCode,
+                    preferenciaTipoOpostoDe = tipo,
+                )
+
+                val baseScanned = if (known != null) {
+                    ScannedPalletData(
+                        referencia = known.sku,
+                        lote = known.lote,
+                        descricao = known.descricao,
+                        quantidade = known.quantidade,
+                        palletDetails = known.palletDetails,
+                    )
+                } else {
+                    ScannedPalletData()
+                }
+                val merged = mergeScannedPalletWithHints(
+                    base = baseScanned,
+                    barcode = barcode,
+                    catalogoProdutos = produtosCatalogo.value,
+                )
+                val matchedProduto = produtosCatalogo.value.firstOrNull {
+                    it.sku.trim().equals(merged.referencia, ignoreCase = true)
+                }
+                val resolvedDesc = merged.descricao.ifBlank { matchedProduto?.nomeItem.orEmpty() }
+
+                val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
+                    existentes = todasExistentes,
+                    tipo = tipo,
+                    descricao = resolvedDesc,
+                    lote = merged.lote,
+                    numeroOrdem = merged.palletDetails.numeroOrdem,
+                    sscc = merged.palletDetails.sscc,
+                    codigoBarras = merged.palletDetails.codigoBarras,
+                )
+                if (duplicada != null) {
+                    _scanError.value = DUPLICATE_PALLET_MESSAGE
+                    return@launch
+                }
+
+                val item = ContinuousScanItem(
+                    tipo = tipo,
+                    sku = merged.referencia,
+                    descricao = resolvedDesc,
+                    lote = merged.lote,
+                    quantidade = merged.quantidade.coerceAtLeast(0L),
+                    numeroPaletes = 1L,
+                    produtoId = matchedProduto?.id ?: known?.produtoId.orEmpty(),
+                    palletDetails = merged.palletDetails,
+                    matchedBySscc = barcode.hasSscc || known != null,
+                )
+                _continuousScanQueue.update { it + item }
+                onAdded(item)
+            } finally {
+                _isScanningPallet.value = false
+            }
+        }
+    }
+
+    fun confirmarLoteEscaneamentoContinuo(
+        registroDiarioId: String,
+        ownerUserId: String = currentUserId,
+        movimentacoesExistentes: List<Movimentacao>? = null,
+        onSuccess: (totalSalvos: Int) -> Unit,
+    ) {
+        if (_isSubmitting.value) return
+        val items = _continuousScanQueue.value
+        if (items.isEmpty()) {
+            _actionError.value = "Nenhuma leitura na fila para confirmar."
+            return
+        }
+        val incompletos = items.count { !it.isValidForSave }
+        if (incompletos > 0) {
+            _actionError.value =
+                "Complete ou remova $incompletos leitura(s) incompleta(s) antes de confirmar."
+            return
+        }
+
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                val existentes = movimentacoesExistentes?.toMutableList()
+                    ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
+                        .getOrDefault(emptyList())
+                        .toMutableList()
+
+                var savedCount = 0
+                for (item in items) {
+                    val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
+                        existentes = existentes,
+                        tipo = item.tipo,
+                        descricao = item.descricao,
+                        lote = item.lote,
+                        numeroOrdem = item.palletDetails.numeroOrdem,
+                        sscc = item.palletDetails.sscc,
+                        codigoBarras = item.palletDetails.codigoBarras,
+                    )
+                    if (duplicada != null) {
+                        _actionError.value =
+                            "Item SKU ${item.sku} já está registrado neste turno. Remova-o para continuar."
+                        return@launch
+                    }
+
+                    val result = repository.adicionarMovimentacao(
+                        registroDiarioId = registroDiarioId,
+                        tipo = item.tipo,
+                        sku = item.sku,
+                        descricao = item.descricao,
+                        lote = item.lote,
+                        quantidade = item.quantidade,
+                        numeroPaletes = item.numeroPaletes,
+                        produtoId = item.produtoId,
+                        palletDetails = item.palletDetails,
+                        ownerUserId = resolvedOwner,
+                    )
+                    val newId = result.getOrElse { err ->
+                        _actionError.value = err.localizedMessage
+                            ?: "Erro ao adicionar SKU ${item.sku}. Tente confirmar os itens restantes."
+                        return@launch
+                    }
+                    existentes.add(item.toMovimentacao().copy(id = newId))
+                    _continuousScanQueue.update { queue -> queue.filterNot { it.localId == item.localId } }
+                    savedCount++
+                }
+                onSuccess(savedCount)
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
     fun adicionarMovimentacao(
         registroDiarioId: String,
         tipo: TipoMovimentacao,
@@ -1205,19 +1483,39 @@ class TurnoLogViewModel(
     fun atualizarCargoConta(
         targetUserId: String,
         novoCargo: CargoPermissao,
+        fallbackNome: String = "",
+        fallbackEmail: String = "",
         onSuccess: () -> Unit = {},
     ) {
         if (!isDev) {
             _actionError.value = "Somente a conta DEV pode alterar permissões."
             return
         }
+        if (_updatingCargoUserId.value == targetUserId) return
         viewModelScope.launch {
             _actionError.value = null
-            repository.atualizarCargoConta(targetUserId, novoCargo)
-                .onSuccess { onSuccess() }
-                .onFailure { err ->
-                    _actionError.value = err.localizedMessage ?: "Não foi possível atualizar a permissão."
+            _updatingCargoUserId.value = targetUserId
+            try {
+                repository.atualizarCargoConta(
+                    targetUserId = targetUserId,
+                    novoCargo = novoCargo,
+                    fallbackNome = fallbackNome,
+                    fallbackEmail = fallbackEmail,
+                )
+                    .onSuccess { onSuccess() }
+                    .onFailure { err ->
+                        val firestoreErr = unwrapFirestoreError(err) as? FirebaseFirestoreException
+                        _actionError.value = if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                            "Permissão negada no banco de dados ao atualizar a tag. Confirme que está logado na conta DEV (${TurnoLogDefaults.DEV_EMAIL})."
+                        } else {
+                            err.localizedMessage ?: "Não foi possível atualizar a permissão."
+                        }
+                    }
+            } finally {
+                if (_updatingCargoUserId.value == targetUserId) {
+                    _updatingCargoUserId.value = null
                 }
+            }
         }
     }
 
@@ -1511,6 +1809,70 @@ class TurnoLogViewModel(
             } catch (e: Exception) {
                 _exportState.value = ExportUiState.Error(
                     e.localizedMessage ?: "Erro ao exportar relatório."
+                )
+            }
+        }
+    }
+
+    fun exportarRelatorioConsolidadoExcel(
+        context: Context,
+        scope: ConsolidatedExportScope,
+        anchorDateIso: String,
+        registrosAlvo: List<RegistroDiarioResumo>,
+        contaEscopoLabel: String? = null,
+    ) {
+        if (_exportState.value is ExportUiState.Exporting) return
+        if (registrosAlvo.isEmpty()) {
+            _exportState.value = ExportUiState.Error(
+                "Nenhum registro encontrado para consolidar neste período."
+            )
+            return
+        }
+        val orderedRegistros = registrosAlvo.sortedWith(
+            compareBy<RegistroDiarioResumo> { it.registro.dataReferencia }
+                .thenBy { it.registro.turno }
+                .thenBy { it.registro.setor.trim().lowercase() }
+        )
+        _exportState.value = ExportUiState.Exporting
+        viewModelScope.launch {
+            try {
+                val entries = coroutineScope {
+                    orderedRegistros.map { resumo ->
+                        async {
+                            val reg = resumo.registro
+                            val resolvedOwner = reg.userId.ifBlank { currentUserId }
+                            val movs = repository.getMovimentacoes(
+                                reg.id,
+                                ownerUserId = resolvedOwner,
+                            ).getOrElse { err ->
+                                throw err
+                            }
+                            ConsolidatedRegistroEntry(
+                                registro = reg,
+                                movimentacoes = movs,
+                            )
+                        }
+                    }.awaitAll()
+                }
+                val exportResult = ReportExporter.exportConsolidatedExcelToDevice(
+                    context = context,
+                    scope = scope,
+                    anchorDateIso = anchorDateIso,
+                    entries = entries,
+                    contaEscopoLabel = contaEscopoLabel,
+                )
+                exportResult.onSuccess { exported ->
+                    _exportState.value = ExportUiState.Success(exported)
+                }.onFailure { err ->
+                    _exportState.value = ExportUiState.Error(
+                        err.localizedMessage ?: "Não foi possível gerar a planilha consolidada."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _exportState.value = ExportUiState.Error(
+                    e.localizedMessage ?: "Erro ao gerar exportação consolidada."
                 )
             }
         }

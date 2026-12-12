@@ -302,17 +302,24 @@ service cloud.firestore {
       allow get: if isOwner(userId) || isAdminOrDev();
       allow list: if isAdminOrDev();
 
-      allow create: if isOwner(userId) &&
-                       incoming().keys().hasAll(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
-                       incoming().keys().hasOnly(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
-                       isValidContaConectada(incoming(), userId) &&
-                       incoming().cargo == (isDev() ? 'DEV' : 'USUARIO');
+      allow create: if (isOwner(userId) &&
+                        incoming().keys().hasAll(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                        incoming().keys().hasOnly(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                        isValidContaConectada(incoming(), userId) &&
+                        incoming().cargo == (isDev() ? 'DEV' : 'USUARIO')) ||
+                       (isDev() &&
+                        !isOwner(userId) &&
+                        incoming().keys().hasAll(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                        incoming().keys().hasOnly(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                        isValidContaConectada(incoming(), userId) &&
+                        incoming().cargo in ['ADMIN', 'USUARIO'] &&
+                        incoming().email.lower() != 'henrysilva1707@gmail.com');
 
       allow update: if (isOwner(userId) &&
                         incoming().keys().hasAll(['userId', 'nome', 'email', 'ultimoAcessoEm']) &&
                         incoming().keys().hasOnly(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
                         isValidContaConectada(incoming(), userId) &&
-                        incoming().userId == existing().userId &&
+                        incoming().userId == existing().get('userId', userId) &&
                         (
                           incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'email', 'ultimoAcessoEm']) ||
                           (isDev() &&
@@ -321,11 +328,21 @@ service cloud.firestore {
                         )) ||
                        (isDev() &&
                         !isOwner(userId) &&
+                        incoming().keys().hasAll(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
+                        incoming().keys().hasOnly(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']) &&
                         isValidContaConectada(incoming(), userId) &&
-                        incoming().userId == existing().userId &&
-                        incoming().diff(existing()).affectedKeys().hasOnly(['cargo']) &&
                         incoming().cargo in ['ADMIN', 'USUARIO'] &&
-                        existing().get('email', '').lower() != 'henrysilva1707@gmail.com');
+                        existing().get('email', '').lower() != 'henrysilva1707@gmail.com' &&
+                        incoming().email.lower() != 'henrysilva1707@gmail.com' &&
+                        (
+                          (incoming().userId == existing().get('userId', userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['cargo'])) ||
+                          ((!('userId' in existing()) ||
+                            !('nome' in existing()) ||
+                            !('email' in existing()) ||
+                            !('ultimoAcessoEm' in existing())) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'nome', 'email', 'cargo', 'ultimoAcessoEm']))
+                        ));
 
       allow delete: if isDev();
     }

@@ -78,6 +78,44 @@ fun MovimentacaoFormSheet(
     ) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        MovimentacaoFormBody(
+            tipo = tipo,
+            catalogoProdutos = catalogoProdutos,
+            lotesExistentes = lotesExistentes,
+            movimentacaoParaEditar = movimentacaoParaEditar,
+            scannedDraft = scannedDraft,
+            isSubmitting = isSubmitting,
+            serverError = serverError,
+            onSubmit = onSubmit,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MovimentacaoFormBody(
+    tipo: TipoMovimentacao,
+    catalogoProdutos: List<ProdutoCatalogo>,
+    lotesExistentes: List<String>,
+    movimentacaoParaEditar: Movimentacao? = null,
+    scannedDraft: Movimentacao? = null,
+    isSubmitting: Boolean,
+    serverError: String?,
+    onSubmit: (
+        sku: String,
+        descricao: String,
+        lote: String,
+        quantidade: Long,
+        paletes: Long,
+        produtoId: String,
+        palletDetails: PalletDetails,
+    ) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val isEditing = movimentacaoParaEditar != null
     val initialSource = movimentacaoParaEditar ?: scannedDraft
 
@@ -150,12 +188,8 @@ fun MovimentacaoFormSheet(
         else filtrarSugestoesProdutos(catalogoProdutos, descricao, porSku = false)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
         Column(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
@@ -566,7 +600,6 @@ fun MovimentacaoFormSheet(
                 }
             }
         }
-    }
 }
 
 @Composable

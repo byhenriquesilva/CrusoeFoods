@@ -52,6 +52,8 @@ import com.example.data.model.ContaConectadaResumo
 import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.normalizarTextoBusca
 import com.example.ui.components.ContaSelectorItemCard
+import com.example.ui.components.GerenciarCargoBottomSheet
+import com.example.ui.components.RoleTierLegendBanner
 import com.example.ui.components.TodasContasOptionCard
 import com.example.ui.viewmodel.TurnoLogViewModel
 import com.example.ui.viewmodel.UiState
@@ -67,6 +69,7 @@ fun ContasConectadasScreen(
     val registrosState by viewModel.registrosResumoState.collectAsStateWithLifecycle()
     val currentCargo by viewModel.currentCargo.collectAsStateWithLifecycle()
     val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
+    val updatingCargoUserId by viewModel.updatingCargoUserId.collectAsStateWithLifecycle()
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val totalRegistros = (registrosState as? UiState.Success)?.data?.size ?: 0
     val snackbarHostState = remember { SnackbarHostState() }
@@ -91,6 +94,7 @@ fun ContasConectadasScreen(
         selectedContaUserId = selectedContaUserId,
         totalRegistros = totalRegistros,
         canEditRoles = currentCargo.canEditRoleTags,
+        updatingCargoUserId = updatingCargoUserId,
         snackbarHostState = snackbarHostState,
         onNavigateBack = onNavigateBack,
         onSelecionarConta = { uid ->
@@ -101,6 +105,8 @@ fun ContasConectadasScreen(
             viewModel.atualizarCargoConta(
                 targetUserId = conta.userId,
                 novoCargo = novoCargo,
+                fallbackNome = conta.nome,
+                fallbackEmail = conta.email,
                 onSuccess = {
                     scope.launch {
                         snackbarHostState.showSnackbar(
@@ -124,6 +130,7 @@ fun ContasConectadasContent(
     selectedContaUserId: String?,
     totalRegistros: Int,
     canEditRoles: Boolean = false,
+    updatingCargoUserId: String? = null,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onNavigateBack: () -> Unit,
     onSelecionarConta: (String?) -> Unit,
@@ -131,6 +138,7 @@ fun ContasConectadasContent(
     onVoltarParaMeusRegistros: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var contaParaEditarCargo by remember { mutableStateOf<ContaConectadaResumo?>(null) }
 
     val contasFiltradas = remember(contas, query) {
         val q = normalizarTextoBusca(query)
@@ -152,6 +160,12 @@ fun ContasConectadasContent(
     val outrasContas = remember(contasFiltradas) {
         contasFiltradas.filter { !it.isCurrentUser }
     }
+    val totalAdmins = remember(contas) {
+        contas.count { !it.isCurrentUser && it.cargo == CargoPermissao.ADMIN }
+    }
+    val totalUsuarios = remember(contas) {
+        contas.count { !it.isCurrentUser && it.cargo == CargoPermissao.USUARIO }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -168,7 +182,7 @@ fun ContasConectadasContent(
                         )
                         Text(
                             text = if (canEditRoles) {
-                                "Escolha qual conta visualizar ou gerencie as tags"
+                                "Visualize registros ou gerencie tags de permissão"
                             } else {
                                 "Escolha qual conta visualizar"
                             },
@@ -234,10 +248,21 @@ fun ContasConectadasContent(
                 }
 
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("contas_conectadas_screen_list"),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (canEditRoles && contas.any { !it.isCurrentUser && !it.isDev }) {
+                        item(key = "role_legend_banner") {
+                            RoleTierLegendBanner(
+                                totalAdmins = totalAdmins,
+                                totalUsuarios = totalUsuarios,
+                            )
+                        }
+                    }
+
                     if (minhaConta != null) {
                         item(key = "section_minha_conta") {
                             Text(
@@ -274,7 +299,8 @@ fun ContasConectadasContent(
                                 conta = conta,
                                 isSelected = selectedContaUserId == conta.userId,
                                 canEditRole = canEditRoles,
-                                onAlterarCargo = { novoCargo -> onAlterarCargo(conta, novoCargo) },
+                                isUpdatingCargo = updatingCargoUserId == conta.userId,
+                                onAbrirEditorCargo = { contaParaEditarCargo = conta },
                                 onClick = { onSelecionarConta(conta.userId) },
                             )
                         }
@@ -301,8 +327,8 @@ fun ContasConectadasContent(
                         item(key = "empty_contas_conectadas") {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(
@@ -337,5 +363,18 @@ fun ContasConectadasContent(
                 }
             }
         }
+    }
+
+    val editingAccount = contaParaEditarCargo
+    if (editingAccount != null && canEditRoles) {
+        GerenciarCargoBottomSheet(
+            conta = editingAccount,
+            isUpdating = updatingCargoUserId == editingAccount.userId,
+            onDismiss = { contaParaEditarCargo = null },
+            onConfirmarCargo = { novoCargo ->
+                onAlterarCargo(editingAccount, novoCargo)
+                contaParaEditarCargo = null
+            },
+        )
     }
 }

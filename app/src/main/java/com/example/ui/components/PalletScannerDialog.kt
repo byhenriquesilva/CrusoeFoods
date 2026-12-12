@@ -26,13 +26,23 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -40,8 +50,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -52,8 +64,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DocumentScanner
@@ -62,6 +75,7 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +87,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +99,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -91,6 +107,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -99,6 +116,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,7 +139,7 @@ import com.example.data.model.encontrarPaleteConhecidoPorSscc
 import com.example.data.scanner.OfflineMlKitScanner
 import com.example.data.scanner.ParsedGs1Barcode
 import com.example.data.scanner.ScannedPalletData
-import com.example.data.scanner.decodeBitmapSafelyFromUri
+import com.example.data.scanner.decodeBitmapResultFromUri
 import com.example.data.scanner.mergeScannedPalletWithHints
 import com.example.data.scanner.prepareBitmapForAnalysis
 import com.example.data.scanner.rotateBitmapIfNeeded
@@ -149,6 +171,11 @@ fun PalletScannerDialog(
     movimentacoesConhecidas: List<Movimentacao> = emptyList(),
     catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
     isOnline: Boolean = true,
+    continuousModeEnabled: Boolean = false,
+    onToggleContinuousMode: (Boolean) -> Unit = {},
+    continuousQueueCount: Int = 0,
+    lastContinuousFeedback: String? = null,
+    onOpenContinuousReview: () -> Unit = {},
     initialDetectedBarcode: ParsedGs1Barcode? = null,
     onClearError: () -> Unit,
     onBitmapCaptured: (Bitmap, ParsedGs1Barcode?) -> Unit,
@@ -183,9 +210,36 @@ fun PalletScannerDialog(
     var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var detectedBarcode by remember { mutableStateOf(initialDetectedBarcode) }
+    var showDiscardQueueDialog by remember { mutableStateOf(false) }
+    var localCaptureError by remember { mutableStateOf<String?>(null) }
     val shutterFlashAlpha = remember { Animatable(0f) }
     val isBusy = isCapturingPhoto || isScanning
     val isBusyState by rememberUpdatedState(isBusy)
+    val displayedScanError = localCaptureError ?: scanError
+
+    LaunchedEffect(isScanning, continuousQueueCount) {
+        if (!isScanning && displayedScanError == null && continuousModeEnabled) {
+            capturedPreviewBitmap = null
+        }
+    }
+
+    LaunchedEffect(continuousQueueCount) {
+        if (continuousQueueCount > 0 && displayedScanError == null) {
+            capturedPreviewBitmap = null
+            if (initialDetectedBarcode == null) {
+                detectedBarcode = null
+            }
+        }
+    }
+
+    fun requestCloseScanner() {
+        if (isBusy) return
+        if (continuousQueueCount > 0) {
+            showDiscardQueueDialog = true
+        } else {
+            onDismiss()
+        }
+    }
 
     val duplicateBySscc = remember(detectedBarcode, selectedTab, movimentacoesMesmoTipo) {
         val barcode = detectedBarcode ?: return@remember null
@@ -245,24 +299,65 @@ fun PalletScannerDialog(
         }
     }
 
+    fun clearAllScanErrors() {
+        localCaptureError = null
+        onClearError()
+    }
+
+    fun processSelectedImageUri(uri: Uri?, clearDetectedLiveBarcode: Boolean) {
+        if (uri == null) return
+        clearAllScanErrors()
+        if (clearDetectedLiveBarcode) {
+            detectedBarcode = null
+        }
+        isCapturingPhoto = true
+        scope.launch {
+            try {
+                val decodedResult = withContext(Dispatchers.IO) {
+                    decodeBitmapResultFromUri(context, uri)
+                }
+                decodedResult.onSuccess { decoded ->
+                    capturedPreviewBitmap = decoded
+                    isCapturingPhoto = false
+                    onBitmapCaptured(decoded, if (clearDetectedLiveBarcode) null else detectedBarcode)
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to decode selected image URI: $uri", err)
+                    capturedPreviewBitmap = null
+                    localCaptureError = err.localizedMessage
+                        ?: "Não foi possível ler a foto selecionada. Tente outra imagem ou use a câmera."
+                }
+            } finally {
+                isCapturingPhoto = false
+            }
+        }
+    }
+
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri: Uri? ->
-        if (uri != null) {
-            onClearError()
-            isCapturingPhoto = true
-            scope.launch {
-                try {
-                    val decoded = withContext(Dispatchers.IO) {
-                        decodeBitmapSafelyFromUri(context, uri)
-                    }
-                    if (decoded != null) {
-                        capturedPreviewBitmap = decoded
-                        onBitmapCaptured(decoded, detectedBarcode)
-                    }
-                } finally {
-                    isCapturingPhoto = false
-                }
+        processSelectedImageUri(uri, clearDetectedLiveBarcode = true)
+    }
+
+    val legacyGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        processSelectedImageUri(uri, clearDetectedLiveBarcode = true)
+    }
+
+    fun launchGalleryPicker() {
+        if (isBusy) return
+        clearAllScanErrors()
+        try {
+            galleryLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (err: Exception) {
+            Log.w(TAG, "PickVisualMedia unavailable, falling back to GetContent", err)
+            runCatching {
+                legacyGalleryLauncher.launch("image/*")
+            }.onFailure { fallbackErr ->
+                Log.e(TAG, "Unable to open gallery picker", fallbackErr)
+                localCaptureError = "Não foi possível abrir a galeria de fotos neste aparelho."
             }
         }
     }
@@ -271,19 +366,26 @@ fun PalletScannerDialog(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
         val file = pendingCaptureFile
+        pendingCaptureFile = null
         if (success && file != null && file.exists()) {
-            onClearError()
+            clearAllScanErrors()
             isCapturingPhoto = true
             scope.launch {
                 try {
                     val uri = Uri.fromFile(file)
-                    val decoded = withContext(Dispatchers.IO) {
-                        decodeBitmapSafelyFromUri(context, uri)
+                    val decodedResult = withContext(Dispatchers.IO) {
+                        decodeBitmapResultFromUri(context, uri)
                     }
                     file.delete()
-                    if (decoded != null) {
+                    decodedResult.onSuccess { decoded ->
                         capturedPreviewBitmap = decoded
+                        isCapturingPhoto = false
                         onBitmapCaptured(decoded, detectedBarcode)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed to decode captured system camera photo", err)
+                        capturedPreviewBitmap = null
+                        localCaptureError = err.localizedMessage
+                            ?: "Não foi possível ler a foto capturada. Tente novamente."
                     }
                 } finally {
                     isCapturingPhoto = false
@@ -295,6 +397,7 @@ fun PalletScannerDialog(
     }
 
     fun launchSystemCamera() {
+        clearAllScanErrors()
         runCatching {
             val scansDir = File(context.cacheDir, "scans").apply { mkdirs() }
             val photoFile = File.createTempFile("pallet_sheet_", ".jpg", scansDir)
@@ -307,13 +410,12 @@ fun PalletScannerDialog(
             systemCameraLauncher.launch(contentUri)
         }.onFailure { err ->
             Log.e(TAG, "Unable to open system camera fallback", err)
+            localCaptureError = "Não foi possível abrir a câmera padrão do aparelho."
         }
     }
 
     Dialog(
-        onDismissRequest = {
-            if (!isBusy) onDismiss()
-        },
+        onDismissRequest = { requestCloseScanner() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnBackPress = !isBusy,
@@ -321,7 +423,40 @@ fun PalletScannerDialog(
         ),
     ) {
         BackHandler(enabled = !isBusy) {
-            onDismiss()
+            requestCloseScanner()
+        }
+
+        if (showDiscardQueueDialog) {
+            AlertDialog(
+                onDismissRequest = { showDiscardQueueDialog = false },
+                title = { Text("Leituras pendentes na fila") },
+                text = {
+                    Text(
+                        "Você escaneou $continuousQueueCount palete(s) que ainda não foram confirmados no registro. Deseja revisar antes de sair?"
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showDiscardQueueDialog = false
+                            onOpenContinuousReview()
+                        }
+                    ) {
+                        Text("Revisar agora")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showDiscardQueueDialog = false
+                            onDismiss()
+                        }
+                    ) {
+                        Text("Descartar e sair", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                modifier = Modifier.testTag("confirmar_descartar_fila_dialog"),
+            )
         }
 
         Box(
@@ -376,11 +511,7 @@ fun PalletScannerDialog(
                     onRequestPermission = {
                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                     },
-                    onPickFromGallery = {
-                        galleryLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
+                    onPickFromGallery = { launchGalleryPicker() },
                     onOpenSystemCamera = { launchSystemCamera() },
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -405,7 +536,7 @@ fun PalletScannerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     IconButton(
-                        onClick = { if (!isBusy) onDismiss() },
+                        onClick = { requestCloseScanner() },
                         enabled = !isBusy,
                         modifier = Modifier.testTag("fechar_scanner_button"),
                     ) {
@@ -416,9 +547,14 @@ fun PalletScannerDialog(
                         )
                     }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Text(
-                            text = "Escanear Folha de Palete",
+                            text = "Escanear",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                             ),
@@ -440,28 +576,169 @@ fun PalletScannerDialog(
                                     text = "Modo Offline • SSCC e OCR local",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFFFDE68A),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
                     }
 
-                    if (hasCameraPermission && cameraAvailable && cameraControlRef?.cameraInfo?.hasFlashUnit() == true) {
-                        IconButton(
-                            onClick = {
-                                flashEnabled = !flashEnabled
-                                cameraControlRef?.cameraControl?.enableTorch(flashEnabled)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val continuousTint by animateColorAsState(
+                            targetValue = if (continuousModeEnabled) accentColor else Color.White,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "continuous_tint",
+                        )
+                        val continuousBgColor by animateColorAsState(
+                            targetValue = if (continuousModeEnabled) {
+                                accentColor.copy(alpha = 0.22f)
+                            } else {
+                                Color.White.copy(alpha = 0.08f)
                             },
+                            animationSpec = tween(durationMillis = 220),
+                            label = "continuous_bg",
+                        )
+                        val continuousScale by animateFloatAsState(
+                            targetValue = if (continuousModeEnabled) 1.08f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            label = "continuous_scale",
+                        )
+                        val continuousRotation by animateFloatAsState(
+                            targetValue = if (continuousModeEnabled) 180f else 0f,
+                            animationSpec = tween(durationMillis = 320),
+                            label = "continuous_rotation",
+                        )
+                        val continuousSlashAlpha by animateFloatAsState(
+                            targetValue = if (continuousModeEnabled) 0f else 1f,
+                            animationSpec = tween(durationMillis = 200),
+                            label = "continuous_slash",
+                        )
+
+                        IconButton(
+                            onClick = { if (!isBusy) onToggleContinuousMode(!continuousModeEnabled) },
                             enabled = !isBusy,
-                            modifier = Modifier.testTag("scanner_flash_button"),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(continuousBgColor, CircleShape)
+                                .semantics {
+                                    role = Role.Switch
+                                    toggleableState = if (continuousModeEnabled) {
+                                        ToggleableState.On
+                                    } else {
+                                        ToggleableState.Off
+                                    }
+                                }
+                                .testTag("scanner_modo_continuo_switch"),
                         ) {
-                            Icon(
-                                imageVector = if (flashEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                                contentDescription = if (flashEnabled) "Desligar flash" else "Ligar flash",
-                                tint = if (flashEnabled) Color(0xFFFACC15) else Color.White,
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer {
+                                        scaleX = continuousScale
+                                        scaleY = continuousScale
+                                    }
+                                    .drawWithContent {
+                                        drawContent()
+                                        if (continuousSlashAlpha > 0.01f) {
+                                            val inset = size.minDimension * 0.16f
+                                            val start = Offset(inset, inset)
+                                            val end = Offset(size.width - inset, size.height - inset)
+                                            drawLine(
+                                                color = Color(0xFF0B1018).copy(alpha = 0.85f * continuousSlashAlpha),
+                                                start = start,
+                                                end = end,
+                                                strokeWidth = 4.2.dp.toPx(),
+                                                cap = StrokeCap.Round,
+                                            )
+                                            drawLine(
+                                                color = Color.White.copy(alpha = continuousSlashAlpha),
+                                                start = start,
+                                                end = end,
+                                                strokeWidth = 2.dp.toPx(),
+                                                cap = StrokeCap.Round,
+                                            )
+                                        }
+                                    },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Autorenew,
+                                    contentDescription = if (continuousModeEnabled) {
+                                        "Modo contínuo ativado"
+                                    } else {
+                                        "Modo contínuo desativado"
+                                    },
+                                    tint = continuousTint,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .graphicsLayer { rotationZ = continuousRotation },
+                                )
+                            }
                         }
-                    } else {
-                        Spacer(modifier = Modifier.size(48.dp))
+
+                        if (hasCameraPermission && cameraAvailable && cameraControlRef?.cameraInfo?.hasFlashUnit() == true) {
+                            val flashTint by animateColorAsState(
+                                targetValue = if (flashEnabled) Color(0xFFFACC15) else Color.White,
+                                animationSpec = tween(durationMillis = 220),
+                                label = "flash_tint",
+                            )
+                            val flashBgColor by animateColorAsState(
+                                targetValue = if (flashEnabled) {
+                                    Color(0xFFFACC15).copy(alpha = 0.22f)
+                                } else {
+                                    Color.White.copy(alpha = 0.08f)
+                                },
+                                animationSpec = tween(durationMillis = 220),
+                                label = "flash_bg",
+                            )
+                            val flashScale by animateFloatAsState(
+                                targetValue = if (flashEnabled) 1.08f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                                label = "flash_scale",
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    flashEnabled = !flashEnabled
+                                    cameraControlRef?.cameraControl?.enableTorch(flashEnabled)
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(flashBgColor, CircleShape)
+                                    .testTag("scanner_flash_button"),
+                            ) {
+                                AnimatedContent(
+                                    targetState = flashEnabled,
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)))
+                                            .togetherWith(fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)))
+                                    },
+                                    label = "flash_icon_anim",
+                                ) { active ->
+                                    Icon(
+                                        imageVector = if (active) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                                        contentDescription = if (active) "Desligar flash" else "Ligar flash",
+                                        tint = flashTint,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .graphicsLayer {
+                                                scaleX = flashScale
+                                                scaleY = flashScale
+                                            },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -516,27 +793,59 @@ fun PalletScannerDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (!lastContinuousFeedback.isNullOrBlank() && !isBusy) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scanner_continuo_feedback_pill"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = lastContinuousFeedback,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
                 val activeBarcode = detectedBarcode
                 if (activeBarcode != null && !isBusy) {
                     LiveBarcodeBanner(
                         barcode = activeBarcode,
                         selectedTab = selectedTab,
+                        continuousModeEnabled = continuousModeEnabled,
                         duplicateMovement = duplicateBySscc,
                         matchedMovement = matchedKnownPallet,
                         gs1CompletePreview = gs1CompletePreview,
                         onQuickSave = {
-                            onClearError()
+                            clearAllScanErrors()
                             onQuickSaveFromBarcode(activeBarcode, matchedKnownPallet)
                         },
                         onReview = {
-                            onClearError()
+                            clearAllScanErrors()
                             onReviewFromBarcode(activeBarcode, matchedKnownPallet)
                         },
                         onDismissBarcode = { detectedBarcode = null },
                     )
                 }
 
-                if (scanError != null) {
+                if (displayedScanError != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(12.dp),
@@ -549,14 +858,14 @@ fun PalletScannerDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = scanError,
+                                text = displayedScanError,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                             )
                             OutlinedButton(
                                 onClick = {
                                     capturedPreviewBitmap = null
-                                    onClearError()
+                                    clearAllScanErrors()
                                 },
                                 modifier = Modifier.align(Alignment.End),
                             ) {
@@ -579,21 +888,20 @@ fun PalletScannerDialog(
                     )
                 }
 
-                Row(
+                Box(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    contentAlignment = Alignment.Center,
                 ) {
                     OutlinedButton(
-                        onClick = {
-                            galleryLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
+                        onClick = { launchGalleryPicker() },
                         enabled = !isBusy,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("scanner_galeria_button"),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("scanner_galeria_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PhotoLibrary,
@@ -609,7 +917,7 @@ fun PalletScannerDialog(
                             if (isBusy) return@Button
                             val capture = imageCaptureRef
                             if (hasCameraPermission && cameraAvailable && capture != null) {
-                                onClearError()
+                                clearAllScanErrors()
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val instantSnapshot = runCatching { previewViewRef?.bitmap }
                                     .getOrNull()
@@ -688,6 +996,7 @@ fun PalletScannerDialog(
                         ),
                         modifier = Modifier
                             .size(72.dp)
+                            .align(Alignment.Center)
                             .testTag("capturar_folha_button"),
                     ) {
                         Icon(
@@ -696,21 +1005,37 @@ fun PalletScannerDialog(
                             modifier = Modifier.size(30.dp),
                         )
                     }
+                }
 
-                    OutlinedButton(
-                        onClick = { launchSystemCamera() },
-                        enabled = !isBusy,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("scanner_camera_sistema_button"),
+                if (continuousModeEnabled || continuousQueueCount > 0) {
+                    Button(
+                        onClick = onOpenContinuousReview,
+                        enabled = !isBusy && continuousQueueCount > 0,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            disabledContainerColor = Color.White.copy(alpha = 0.16f),
+                            disabledContentColor = Color.White.copy(alpha = 0.55f),
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("concluir_escaneamento_continuo_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.CameraAlt,
+                            imageVector = Icons.Filled.Checklist,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Câmera")
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (continuousQueueCount > 0) {
+                                "Concluir e Revisar ($continuousQueueCount)"
+                            } else {
+                                "Escaneie os paletes para revisar"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                        )
                     }
                 }
             }
@@ -774,6 +1099,7 @@ fun PalletScannerDialog(
 private fun LiveBarcodeBanner(
     barcode: ParsedGs1Barcode,
     selectedTab: TipoMovimentacao,
+    continuousModeEnabled: Boolean,
     duplicateMovement: Movimentacao?,
     matchedMovement: Movimentacao?,
     gs1CompletePreview: ScannedPalletData?,
@@ -892,13 +1218,15 @@ private fun LiveBarcodeBanner(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = onReview,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("revisar_palete_sscc_button"),
-                        ) {
-                            Text("Revisar")
+                        if (!continuousModeEnabled) {
+                            OutlinedButton(
+                                onClick = onReview,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("revisar_palete_sscc_button"),
+                            ) {
+                                Text("Revisar")
+                            }
                         }
                         Button(
                             onClick = onQuickSave,
@@ -906,7 +1234,7 @@ private fun LiveBarcodeBanner(
                                 .weight(1.2f)
                                 .testTag("usar_palete_sscc_button"),
                         ) {
-                            Text("Salvar agora")
+                            Text(if (continuousModeEnabled) "Adicionar à fila" else "Salvar agora")
                         }
                     }
                 }
@@ -969,13 +1297,15 @@ private fun LiveBarcodeBanner(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = onReview,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("revisar_palete_sscc_button"),
-                        ) {
-                            Text("Revisar")
+                        if (!continuousModeEnabled) {
+                            OutlinedButton(
+                                onClick = onReview,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("revisar_palete_sscc_button"),
+                            ) {
+                                Text("Revisar")
+                            }
                         }
                         Button(
                             onClick = onQuickSave,
@@ -983,7 +1313,7 @@ private fun LiveBarcodeBanner(
                                 .weight(1.2f)
                                 .testTag("usar_palete_sscc_button"),
                         ) {
-                            Text("Salvar agora")
+                            Text(if (continuousModeEnabled) "Adicionar à fila" else "Salvar agora")
                         }
                     }
                 }

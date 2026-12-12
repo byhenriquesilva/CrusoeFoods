@@ -3,8 +3,8 @@ package com.example.auth
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.example.BuildConfig
-import com.example.R
+import com.crusoefoods.BuildConfig
+import com.crusoefoods.R
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory

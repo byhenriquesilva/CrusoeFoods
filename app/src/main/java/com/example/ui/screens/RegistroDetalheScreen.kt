@@ -76,7 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.crusoefoods.R
 import com.example.data.export.ReportExporter
 import com.example.data.model.Movimentacao
 import com.example.data.model.RegistroDiario
@@ -85,6 +85,7 @@ import com.example.data.model.SkuAgrupado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.normalizarTextoBusca
+import com.example.ui.components.ContinuousScanReviewDialog
 import com.example.ui.components.EditarRegistroBottomSheet
 import com.example.ui.components.ExcluirRegistroConfirmDialog
 import com.example.ui.components.ExportarRelatorioDialog
@@ -100,6 +101,7 @@ import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.viewmodel.TurnoLogViewModel
 import com.example.ui.viewmodel.UiState
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.DisposableEffect
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,6 +128,7 @@ fun RegistroDetalheScreen(
     val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
+    val continuousScanQueue by viewModel.continuousScanQueue.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -140,9 +143,18 @@ fun RegistroDetalheScreen(
     var searchQuery by rememberSaveable(registroId) { mutableStateOf("") }
     var showFormSheet by remember { mutableStateOf(false) }
     var scannedDraftParaRevisar by remember { mutableStateOf<Movimentacao?>(null) }
-    var showScannerDialog by remember { mutableStateOf(false) }
+    var showScannerDialog by rememberSaveable(registroId) { mutableStateOf(false) }
+    var continuousModeEnabled by rememberSaveable(registroId) { mutableStateOf(false) }
+    var showContinuousReviewDialog by rememberSaveable(registroId) { mutableStateOf(false) }
+    var lastContinuousFeedback by remember { mutableStateOf<String?>(null) }
     var historicoMovsLocais by remember { mutableStateOf<List<Movimentacao>>(emptyList()) }
     var movimentacaoParaVisualizar by remember { mutableStateOf<Movimentacao?>(null) }
+
+    DisposableEffect(registroId) {
+        onDispose {
+            viewModel.limparFilaEscaneamentoContinuo()
+        }
+    }
 
     LaunchedEffect(showScannerDialog, registroId) {
         if (showScannerDialog) {
@@ -164,6 +176,7 @@ fun RegistroDetalheScreen(
         movimentacaoParaEditar,
         showEditarRegistroSheet,
         showScannerDialog,
+        showContinuousReviewDialog,
     ) {
         val err = actionError
         if (err != null &&
@@ -172,7 +185,8 @@ fun RegistroDetalheScreen(
             movimentacaoParaVisualizar == null &&
             movimentacaoParaEditar == null &&
             !showEditarRegistroSheet &&
-            !showScannerDialog
+            !showScannerDialog &&
+            !showContinuousReviewDialog
         ) {
             snackbarHostState.showSnackbar(err)
             viewModel.clearActionError()
@@ -526,13 +540,23 @@ fun RegistroDetalheScreen(
                                 val movsDoDia = remember(data.saidas, data.retornos) {
                                     data.saidas + data.retornos
                                 }
-                                val movsMesmoTipo = if (selectedTab == TipoMovimentacao.SAIDA) {
-                                    data.saidas
-                                } else {
-                                    data.retornos
+                                val movsMesmoTipo = remember(
+                                    selectedTab,
+                                    data.saidas,
+                                    data.retornos,
+                                    continuousScanQueue,
+                                ) {
+                                    val dbList = if (selectedTab == TipoMovimentacao.SAIDA) {
+                                        data.saidas
+                                    } else {
+                                        data.retornos
+                                    }
+                                    dbList + continuousScanQueue
+                                        .filter { it.tipo == selectedTab }
+                                        .map { it.toMovimentacao() }
                                 }
-                                val movsConhecidas = remember(movsDoDia, historicoMovsLocais) {
-                                    movsDoDia + historicoMovsLocais
+                                val movsConhecidas = remember(movsDoDia, historicoMovsLocais, continuousScanQueue) {
+                                    movsDoDia + historicoMovsLocais + continuousScanQueue.map { it.toMovimentacao() }
                                 }
 
                                 PalletScannerDialog(
@@ -544,51 +568,104 @@ fun RegistroDetalheScreen(
                                     movimentacoesConhecidas = movsConhecidas,
                                     catalogoProdutos = catalogoProdutos,
                                     isOnline = isOnline,
+                                    continuousModeEnabled = continuousModeEnabled,
+                                    onToggleContinuousMode = { enabled ->
+                                        continuousModeEnabled = enabled
+                                        if (!enabled) {
+                                            lastContinuousFeedback = null
+                                        }
+                                    },
+                                    continuousQueueCount = continuousScanQueue.size,
+                                    lastContinuousFeedback = lastContinuousFeedback,
+                                    onOpenContinuousReview = {
+                                        viewModel.clearScanError()
+                                        viewModel.clearActionError()
+                                        showScannerDialog = false
+                                        showContinuousReviewDialog = true
+                                    },
                                     onClearError = { viewModel.clearScanError() },
                                     onBitmapCaptured = { bitmap, liveBarcode ->
-                                        viewModel.escanearESalvarFolhaPalete(
-                                            registroDiarioId = registroId,
-                                            tipo = selectedTab,
-                                            bitmap = bitmap,
-                                            ownerUserId = activeOwnerUid,
-                                            movimentacoesExistentes = movsDoDia,
-                                            liveBarcode = liveBarcode,
-                                            onAutoSaved = { skuSalvo, qtdSalva ->
-                                                showScannerDialog = false
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar(
-                                                        "Palete SKU $skuSalvo salvo (${formatCount(qtdSalva)} un)."
-                                                    )
-                                                }
-                                            },
-                                            onNeedsReview = { draft ->
-                                                showScannerDialog = false
-                                                scannedDraftParaRevisar = draft
-                                            },
-                                        )
+                                        if (continuousModeEnabled) {
+                                            lastContinuousFeedback = null
+                                            viewModel.escanearParaFilaContinua(
+                                                registroDiarioId = registroId,
+                                                tipo = selectedTab,
+                                                bitmap = bitmap,
+                                                ownerUserId = activeOwnerUid,
+                                                movimentacoesExistentes = movsDoDia,
+                                                liveBarcode = liveBarcode,
+                                                onAdded = { item ->
+                                                    lastContinuousFeedback = if (item.isValidForSave) {
+                                                        "Adicionado à fila: SKU ${item.sku} (${formatCount(item.quantidade)} un)"
+                                                    } else {
+                                                        "Adicionado à fila (completar na revisão)"
+                                                    }
+                                                },
+                                            )
+                                        } else {
+                                            viewModel.escanearESalvarFolhaPalete(
+                                                registroDiarioId = registroId,
+                                                tipo = selectedTab,
+                                                bitmap = bitmap,
+                                                ownerUserId = activeOwnerUid,
+                                                movimentacoesExistentes = movsDoDia,
+                                                liveBarcode = liveBarcode,
+                                                onAutoSaved = { skuSalvo, qtdSalva ->
+                                                    showScannerDialog = false
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            "Palete SKU $skuSalvo salvo (${formatCount(qtdSalva)} un)."
+                                                        )
+                                                    }
+                                                },
+                                                onNeedsReview = { draft ->
+                                                    showScannerDialog = false
+                                                    scannedDraftParaRevisar = draft
+                                                },
+                                            )
+                                        }
                                     },
                                     onQuickSaveFromBarcode = { barcode, matched ->
-                                        viewModel.registrarPaletePorCodigoBarras(
-                                            registroDiarioId = registroId,
-                                            tipo = selectedTab,
-                                            barcode = barcode,
-                                            matchedKnownMovimentacao = matched,
-                                            ownerUserId = activeOwnerUid,
-                                            movimentacoesExistentes = movsDoDia,
-                                            forceReviewOnly = false,
-                                            onAutoSaved = { skuSalvo, qtdSalva ->
-                                                showScannerDialog = false
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar(
-                                                        "Palete SKU $skuSalvo salvo via SSCC (${formatCount(qtdSalva)} un)."
-                                                    )
-                                                }
-                                            },
-                                            onNeedsReview = { draft ->
-                                                showScannerDialog = false
-                                                scannedDraftParaRevisar = draft
-                                            },
-                                        )
+                                        if (continuousModeEnabled) {
+                                            lastContinuousFeedback = null
+                                            viewModel.adicionarBarcodeNaFilaContinua(
+                                                registroDiarioId = registroId,
+                                                tipo = selectedTab,
+                                                barcode = barcode,
+                                                matchedKnownMovimentacao = matched,
+                                                ownerUserId = activeOwnerUid,
+                                                movimentacoesExistentes = movsDoDia,
+                                                onAdded = { item ->
+                                                    lastContinuousFeedback = if (item.isValidForSave) {
+                                                        "Adicionado à fila via SSCC: SKU ${item.sku} (${formatCount(item.quantidade)} un)"
+                                                    } else {
+                                                        "Adicionado à fila via SSCC (completar na revisão)"
+                                                    }
+                                                },
+                                            )
+                                        } else {
+                                            viewModel.registrarPaletePorCodigoBarras(
+                                                registroDiarioId = registroId,
+                                                tipo = selectedTab,
+                                                barcode = barcode,
+                                                matchedKnownMovimentacao = matched,
+                                                ownerUserId = activeOwnerUid,
+                                                movimentacoesExistentes = movsDoDia,
+                                                forceReviewOnly = false,
+                                                onAutoSaved = { skuSalvo, qtdSalva ->
+                                                    showScannerDialog = false
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            "Palete SKU $skuSalvo salvo via SSCC (${formatCount(qtdSalva)} un)."
+                                                        )
+                                                    }
+                                                },
+                                                onNeedsReview = { draft ->
+                                                    showScannerDialog = false
+                                                    scannedDraftParaRevisar = draft
+                                                },
+                                            )
+                                        }
                                     },
                                     onReviewFromBarcode = { barcode, matched ->
                                         viewModel.registrarPaletePorCodigoBarras(
@@ -607,8 +684,62 @@ fun RegistroDetalheScreen(
                                         )
                                     },
                                     onDismiss = {
+                                        lastContinuousFeedback = null
+                                        viewModel.limparFilaEscaneamentoContinuo()
                                         viewModel.clearScanError()
                                         showScannerDialog = false
+                                    },
+                                )
+                            }
+
+                            if (showContinuousReviewDialog) {
+                                val movsDoDia = remember(data.saidas, data.retornos) {
+                                    data.saidas + data.retornos
+                                }
+                                ContinuousScanReviewDialog(
+                                    items = continuousScanQueue,
+                                    catalogoProdutos = catalogoProdutos,
+                                    lotesExistentes = lotesExistentes,
+                                    isSubmitting = isSubmitting,
+                                    actionError = actionError,
+                                    onNavigateBackToScanner = {
+                                        viewModel.clearActionError()
+                                        viewModel.clearScanError()
+                                        showContinuousReviewDialog = false
+                                        showScannerDialog = true
+                                    },
+                                    onEditItem = { localId, sku, desc, lote, qtd, paletes, produtoId, palletDetails ->
+                                        viewModel.clearActionError()
+                                        viewModel.atualizarItemEscaneamentoContinuo(
+                                            localId = localId,
+                                            sku = sku,
+                                            descricao = desc,
+                                            lote = lote,
+                                            quantidade = qtd,
+                                            numeroPaletes = paletes,
+                                            produtoId = produtoId,
+                                            palletDetails = palletDetails,
+                                        )
+                                    },
+                                    onDeleteItem = { localId ->
+                                        viewModel.clearActionError()
+                                        viewModel.removerItemEscaneamentoContinuo(localId)
+                                    },
+                                    onConfirmAll = {
+                                        viewModel.confirmarLoteEscaneamentoContinuo(
+                                            registroDiarioId = registroId,
+                                            ownerUserId = activeOwnerUid,
+                                            movimentacoesExistentes = movsDoDia,
+                                            onSuccess = { totalSalvos ->
+                                                lastContinuousFeedback = null
+                                                showContinuousReviewDialog = false
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "$totalSalvos palete(s) adicionado(s) ao registro."
+                                                    )
+                                                }
+                                            },
+                                        )
                                     },
                                 )
                             }

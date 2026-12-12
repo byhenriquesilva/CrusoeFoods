@@ -1,10 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,20 +15,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.Groups
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.ManageAccounts
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,6 +46,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -153,6 +166,95 @@ fun ContaFiltroSelectorCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RoleTierLegendBanner(
+    totalAdmins: Int,
+    totalUsuarios: Int,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("role_legend_banner"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ManageAccounts,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Permissões (DEV)",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ContaCargoSummaryChip(
+                        cargo = CargoPermissao.ADMIN,
+                        text = "$totalAdmins ADMIN",
+                    )
+                    ContaCargoSummaryChip(
+                        cargo = CargoPermissao.USUARIO,
+                        text = "$totalUsuarios USUÁRIO",
+                    )
+                }
+            }
+            Text(
+                text = "Toque em \"Alterar permissão\" em uma conta para definir ADMIN ou USUÁRIO.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContaCargoSummaryChip(
+    cargo: CargoPermissao,
+    text: String,
+) {
+    val (bg, fg) = when (cargo) {
+        CargoPermissao.DEV -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        CargoPermissao.ADMIN -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        CargoPermissao.USUARIO -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(8.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = fg,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
 @Composable
 fun TodasContasOptionCard(
     contasCount: Int,
@@ -168,9 +270,9 @@ fun TodasContasOptionCard(
         } else {
             MaterialTheme.colorScheme.surface
         },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
-            width = 1.dp,
+            width = if (isSelected) 1.5.dp else 1.dp,
             color = if (isSelected) {
                 MaterialTheme.colorScheme.primary
             } else {
@@ -190,7 +292,7 @@ fun TodasContasOptionCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
@@ -232,6 +334,8 @@ fun ContaSelectorItemCard(
     isSelected: Boolean,
     onClick: () -> Unit,
     canEditRole: Boolean = false,
+    isUpdatingCargo: Boolean = false,
+    onAbrirEditorCargo: (() -> Unit)? = null,
     onAlterarCargo: ((CargoPermissao) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -240,192 +344,521 @@ fun ContaSelectorItemCard(
     } else {
         "${conta.registrosCount} registros"
     }
-    var roleMenuExpanded by remember { mutableStateOf(false) }
-    val showRoleEditor = canEditRole && !conta.isCurrentUser && !conta.isDev && onAlterarCargo != null
+    val showRoleEditor = canEditRole && !conta.isCurrentUser && !conta.isDev &&
+        (onAbrirEditorCargo != null || onAlterarCargo != null)
+
+    val (avatarBg, avatarFg) = when {
+        isSelected -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.onPrimary
+        conta.cargo == CargoPermissao.DEV -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        conta.cargo == CargoPermissao.ADMIN -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     Surface(
         onClick = onClick,
         color = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
         } else {
             MaterialTheme.colorScheme.surface
         },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
-            width = 1.dp,
+            width = if (isSelected) 1.5.dp else 1.dp,
             color = if (isSelected) {
                 MaterialTheme.colorScheme.primary
             } else {
-                MaterialTheme.colorScheme.outline
+                MaterialTheme.colorScheme.outlineVariant
             },
         ),
         modifier = modifier
             .fillMaxWidth()
             .testTag("conta_opcao_${conta.userId}"),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        }
-                    ),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = conta.iniciais,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(avatarBg),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (conta.isCurrentUser) "Meus registros" else conta.tituloDisplay,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        text = conta.iniciais,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = avatarFg,
                     )
-                    if (conta.isCurrentUser) {
-                        ContaBadgeTag("Você")
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = if (conta.isCurrentUser) "Meus registros" else conta.tituloDisplay,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (conta.isCurrentUser) {
+                            ContaBadgeTag("Você")
+                        }
+                    }
+                    if (conta.subtituloDisplay.isNotBlank()) {
+                        Text(
+                            text = if (conta.isCurrentUser && conta.tituloDisplay != conta.subtituloDisplay) {
+                                "${conta.tituloDisplay} • ${conta.subtituloDisplay}"
+                            } else {
+                                conta.subtituloDisplay
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 2.dp),
+                    ) {
+                        Text(
+                            text = countLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        ContaCargoTag(cargo = conta.cargo)
                     }
                 }
-                if (conta.subtituloDisplay.isNotBlank()) {
-                    Text(
-                        text = if (conta.isCurrentUser && conta.tituloDisplay != conta.subtituloDisplay) {
-                            "${conta.tituloDisplay} • ${conta.subtituloDisplay}"
-                        } else {
-                            conta.subtituloDisplay
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = "Selecionada",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
                     )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = countLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    ContaCargoTag(cargo = conta.cargo)
                 }
             }
 
             if (showRoleEditor) {
-                Box {
-                    Surface(
-                        onClick = { roleMenuExpanded = true },
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (conta.cargo == CargoPermissao.ADMIN) {
+                            "Acesso compartilhado ativo"
+                        } else {
+                            "Acesso restrito aos próprios registros"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
+
+                    FilledTonalButton(
+                        onClick = {
+                            onAbrirEditorCargo?.invoke() ?: onAlterarCargo?.invoke(
+                                if (conta.cargo == CargoPermissao.ADMIN) CargoPermissao.USUARIO else CargoPermissao.ADMIN
+                            )
+                        },
+                        enabled = !isUpdatingCargo,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("editar_cargo_${conta.userId}"),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
+                        if (isUpdatingCargo) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Tag",
+                                text = "Salvando...",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
                             )
+                        } else {
                             Icon(
-                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                imageVector = Icons.Outlined.Tune,
                                 contentDescription = "Alterar tag de permissão de ${conta.tituloDisplay}",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = roleMenuExpanded,
-                        onDismissRequest = { roleMenuExpanded = false },
-                    ) {
-                        listOf(CargoPermissao.ADMIN, CargoPermissao.USUARIO).forEach { opcao ->
-                            val isCurrent = conta.cargo == opcao
-                            val descricao = if (opcao == CargoPermissao.ADMIN) {
-                                "Vê, edita e apaga registros de outras contas"
-                            } else {
-                                "Vê e edita somente os próprios registros"
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(
-                                            text = opcao.label,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        )
-                                        Text(
-                                            text = descricao,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                },
-                                trailingIcon = if (isCurrent) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Filled.Check,
-                                            contentDescription = "Tag atual",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                                onClick = {
-                                    roleMenuExpanded = false
-                                    if (!isCurrent) {
-                                        onAlterarCargo?.invoke(opcao)
-                                    }
-                                },
-                                modifier = Modifier.testTag("cargo_option_${opcao.code.lowercase()}_${conta.userId}"),
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Alterar permissão",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
 
-            if (isSelected) {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = "Selecionada",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GerenciarCargoBottomSheet(
+    conta: ContaConectadaResumo,
+    isUpdating: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirmarCargo: (CargoPermissao) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedCargo by remember(conta.userId, conta.cargo) {
+        mutableStateOf(
+            if (conta.cargo == CargoPermissao.ADMIN) CargoPermissao.ADMIN else CargoPermissao.USUARIO
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isUpdating) onDismiss() },
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .testTag("gerenciar_cargo_sheet"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Atribuir Tag de Permissão",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
+                Text(
+                    text = "Defina o nível de acesso desta conta aos registros de outros operadores.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // Target user card
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = conta.iniciais,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = conta.tituloDisplay,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (conta.subtituloDisplay.isNotBlank()) {
+                            Text(
+                                text = conta.subtituloDisplay,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    ContaCargoTag(cargo = conta.cargo)
+                }
+            }
+
+            Text(
+                text = "ESCOLHA A PERMISSÃO",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            CargoOptionCard(
+                cargo = CargoPermissao.ADMIN,
+                badgeSubtitle = "Acesso avançado",
+                permissoes = listOf(
+                    "Visualiza, edita e apaga registros de todas as contas",
+                    "Gerencia setores e catálogo de produtos",
+                    "Não altera permissões de outros usuários",
+                ),
+                isSelected = selectedCargo == CargoPermissao.ADMIN,
+                isCurrentSaved = conta.cargo == CargoPermissao.ADMIN,
+                enabled = !isUpdating,
+                onClick = { selectedCargo = CargoPermissao.ADMIN },
+                modifier = Modifier.testTag("cargo_option_admin_${conta.userId}"),
+            )
+
+            CargoOptionCard(
+                cargo = CargoPermissao.USUARIO,
+                badgeSubtitle = "Acesso padrão",
+                permissoes = listOf(
+                    "Visualiza, cria, edita e apaga apenas os próprios registros",
+                    "Não acessa nem visualiza outras contas",
+                    "Gerencia setores e catálogo de produtos",
+                ),
+                isSelected = selectedCargo == CargoPermissao.USUARIO,
+                isCurrentSaved = conta.cargo == CargoPermissao.USUARIO,
+                enabled = !isUpdating,
+                onClick = { selectedCargo = CargoPermissao.USUARIO },
+                modifier = Modifier.testTag("cargo_option_usuario_${conta.userId}"),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !isUpdating,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancelar")
+                }
+
+                val isUnchanged = selectedCargo == conta.cargo
+                Button(
+                    onClick = { onConfirmarCargo(selectedCargo) },
+                    enabled = !isUnchanged && !isUpdating,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("confirmar_cargo_button"),
+                ) {
+                    if (isUpdating) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Salvando...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isUnchanged) {
+                                "Permissão atual: ${selectedCargo.label}"
+                            } else {
+                                "Aplicar tag ${selectedCargo.label}"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CargoOptionCard(
+    cargo: CargoPermissao,
+    badgeSubtitle: String,
+    permissoes: List<String>,
+    isSelected: Boolean,
+    isCurrentSaved: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accentColor = if (cargo == CargoPermissao.ADMIN) {
+        MaterialTheme.colorScheme.tertiary
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val selectedBg = if (cargo == CargoPermissao.ADMIN) {
+        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.42f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+    }
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) selectedBg else MaterialTheme.colorScheme.surface,
+        label = "cargo_option_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) accentColor else MaterialTheme.colorScheme.outlineVariant,
+        label = "cargo_option_border",
+    )
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        color = containerColor,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = borderColor,
+        ),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (cargo == CargoPermissao.ADMIN) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (cargo == CargoPermissao.ADMIN) {
+                            Icons.Filled.AdminPanelSettings
+                        } else {
+                            Icons.Outlined.Person
+                        },
+                        contentDescription = null,
+                        tint = if (cargo == CargoPermissao.ADMIN) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = cargo.label,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (isCurrentSaved) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = "Atual",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = badgeSubtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Icon(
+                    imageVector = if (isSelected) {
+                        Icons.Filled.CheckCircle
+                    } else {
+                        Icons.Filled.RadioButtonUnchecked
+                    },
+                    contentDescription = if (isSelected) "Selecionado" else "Não selecionado",
+                    tint = if (isSelected) accentColor else MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(start = 4.dp),
+            ) {
+                permissoes.forEach { item ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = item,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -438,12 +871,14 @@ fun ContasConectadasBottomSheet(
     selectedContaUserId: String?,
     totalRegistros: Int,
     canEditRoles: Boolean = false,
+    updatingCargoUserId: String? = null,
     onAlterarCargo: (ContaConectadaResumo, CargoPermissao) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onSelecionarConta: (String?) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
+    var contaParaEditarCargo by remember { mutableStateOf<ContaConectadaResumo?>(null) }
 
     val contasFiltradas = remember(contas, query) {
         val q = normalizarTextoBusca(query)
@@ -521,7 +956,8 @@ fun ContasConectadasBottomSheet(
                         conta = conta,
                         isSelected = selectedContaUserId == conta.userId,
                         canEditRole = canEditRoles,
-                        onAlterarCargo = { novoCargo -> onAlterarCargo(conta, novoCargo) },
+                        isUpdatingCargo = updatingCargoUserId == conta.userId,
+                        onAbrirEditorCargo = { contaParaEditarCargo = conta },
                         onClick = {
                             onSelecionarConta(conta.userId)
                             onDismiss()
@@ -564,6 +1000,19 @@ fun ContasConectadasBottomSheet(
             }
         }
     }
+
+    val editingAccount = contaParaEditarCargo
+    if (editingAccount != null && canEditRoles) {
+        GerenciarCargoBottomSheet(
+            conta = editingAccount,
+            isUpdating = updatingCargoUserId == editingAccount.userId,
+            onDismiss = { contaParaEditarCargo = null },
+            onConfirmarCargo = { novoCargo ->
+                onAlterarCargo(editingAccount, novoCargo)
+                contaParaEditarCargo = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -571,22 +1020,45 @@ fun ContaCargoTag(
     cargo: CargoPermissao,
     modifier: Modifier = Modifier,
 ) {
-    val (containerColor, textColor) = when (cargo) {
-        CargoPermissao.DEV -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
-        CargoPermissao.ADMIN -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        CargoPermissao.USUARIO -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    val (containerColor, textColor, icon) = when (cargo) {
+        CargoPermissao.DEV -> Triple(
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.primary,
+            Icons.Filled.VerifiedUser,
+        )
+        CargoPermissao.ADMIN -> Triple(
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+            Icons.Filled.AdminPanelSettings,
+        )
+        CargoPermissao.USUARIO -> Triple(
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            Icons.Outlined.Person,
+        )
     }
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = modifier,
     ) {
-        Text(
-            text = cargo.label,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = textColor,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = textColor,
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = cargo.label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = textColor,
+            )
+        }
     }
 }
 
@@ -594,13 +1066,13 @@ fun ContaCargoTag(
 private fun ContaBadgeTag(text: String) {
     Surface(
         color = MaterialTheme.colorScheme.primaryContainer,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
         )
     }
 }

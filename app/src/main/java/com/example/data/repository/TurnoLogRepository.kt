@@ -1,7 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
-import com.example.R
+import com.crusoefoods.R
 import com.example.data.OperationType
 import com.example.data.handleFirestoreError
 import com.example.data.model.CargoPermissao
@@ -1348,6 +1348,8 @@ class TurnoLogRepository(
     suspend fun atualizarCargoConta(
         targetUserId: String,
         novoCargo: CargoPermissao,
+        fallbackNome: String = "",
+        fallbackEmail: String = "",
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -1366,17 +1368,51 @@ class TurnoLogRepository(
         if (novoCargo == CargoPermissao.DEV) {
             return Result.failure(IllegalArgumentException("A tag DEV é exclusiva da conta principal."))
         }
+        if (TurnoLogDefaults.isDevEmail(fallbackEmail)) {
+            return Result.failure(IllegalArgumentException("A tag DEV não pode ser removida da conta principal."))
+        }
         val docRef = db.collection("contas_conectadas").document(targetUserId)
         return try {
             val snap = getDocumentOfflineSafe(docRef)
-            if (snap.exists() && TurnoLogDefaults.isDevEmail(snap.getString("email"))) {
-                return Result.failure(IllegalArgumentException("A tag DEV não pode ser removida da conta principal."))
+            if (!snap.exists()) {
+                val payload = mapOf(
+                    "userId" to targetUserId,
+                    "nome" to fallbackNome.trim().take(120),
+                    "email" to fallbackEmail.trim().take(160),
+                    "cargo" to novoCargo.code,
+                    "ultimoAcessoEm" to FieldValue.serverTimestamp(),
+                )
+                commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            } else {
+                if (TurnoLogDefaults.isDevEmail(snap.getString("email"))) {
+                    return Result.failure(IllegalArgumentException("A tag DEV não pode ser removida da conta principal."))
+                }
+                val hasCompleteSchema =
+                    snap.getString("userId") == targetUserId &&
+                        snap.get("nome") is String &&
+                        snap.get("email") is String &&
+                        snap.getTimestamp("ultimoAcessoEm") != null
+                if (hasCompleteSchema) {
+                    commitWriteOfflineSafe(
+                        docRef.update(mapOf("cargo" to novoCargo.code)),
+                        OperationType.UPDATE,
+                        docRef.path,
+                    )
+                } else {
+                    val repairedUpdates = mapOf<String, Any>(
+                        "userId" to targetUserId,
+                        "nome" to snap.getString("nome")?.trim().orEmpty().ifBlank { fallbackNome.trim() }.take(120),
+                        "email" to snap.getString("email")?.trim().orEmpty().ifBlank { fallbackEmail.trim() }.take(160),
+                        "cargo" to novoCargo.code,
+                        "ultimoAcessoEm" to (snap.getTimestamp("ultimoAcessoEm") ?: FieldValue.serverTimestamp()),
+                    )
+                    commitWriteOfflineSafe(
+                        docRef.update(repairedUpdates),
+                        OperationType.UPDATE,
+                        docRef.path,
+                    )
+                }
             }
-            commitWriteOfflineSafe(
-                docRef.update(mapOf("cargo" to novoCargo.code)),
-                OperationType.UPDATE,
-                docRef.path,
-            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

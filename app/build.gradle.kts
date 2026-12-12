@@ -10,15 +10,15 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.crusoefoods"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
     applicationId = "com.aistudio.turnolog.vxrpkq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.1.9"
+    versionCode = 7
+    versionName = "1.1.10"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -1,6 +1,14 @@
 package com.example
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.app.ActivityOptionsCompat
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -37,6 +45,7 @@ import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
 import com.example.data.repository.TurnoLogRepository
 import com.example.data.scanner.ParsedGs1Barcode
+import com.example.data.scanner.decodeBitmapResultFromUri
 import com.example.data.scanner.parseScannedPalletJson
 import com.example.data.update.AndroidApkDownloader
 import com.example.data.update.ApkDownloader
@@ -50,10 +59,13 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.InetSocketAddress
 import androidx.compose.ui.graphics.Color
+import com.crusoefoods.R
 import com.example.data.model.agruparMovimentacoesPorSkuELote
+import com.example.data.scanner.ContinuousScanItem
 import com.example.ui.components.AtualizacoesGitHubBottomSheet
 import com.example.ui.components.ContaFiltroSelectorCard
 import com.example.ui.components.ContasConectadasBottomSheet
+import com.example.ui.components.ContinuousScanReviewDialog
 import com.example.ui.components.ExcluirRegistroConfirmDialog
 import com.example.ui.components.MovimentacaoDetalheDialog
 import com.example.ui.components.MovimentacaoFormSheet
@@ -1686,20 +1698,29 @@ class ExampleRobolectricTest {
         }
 
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("role_legend_banner").assertIsDisplayed()
         composeTestRule.onNodeWithText("DEV").assertIsDisplayed()
-        composeTestRule.onNodeWithText("USUÁRIO").assertIsDisplayed()
         composeTestRule.onNodeWithTag("editar_cargo_uid_dev").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("editar_cargo_uid_bob").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("contas_conectadas_screen_list")
+            .performScrollToNode(hasTestTag("conta_opcao_uid_bob"))
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("cargo_option_admin_uid_bob").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithText("USUÁRIO").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("editar_cargo_uid_bob").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gerenciar_cargo_sheet").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cargo_option_admin_uid_bob").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirmar_cargo_button").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
 
         assertEquals("uid_bob", alteredTargetUid)
         assertEquals(CargoPermissao.ADMIN, alteredCargo)
 
-        // Quando não é DEV (ex.: ADMIN), botão de editar tags não aparece
+        // Quando não é DEV (ex.: ADMIN), botão de editar tags e banner não aparecem
         canEditRoles = false
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("editar_cargo_uid_bob").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("role_legend_banner").assertDoesNotExist()
     }
 
     @Test
@@ -1843,5 +1864,428 @@ class ExampleRobolectricTest {
 
         assertEquals("378989431633758378", quickSavedSscc)
         assertEquals("m_saida_origem", matchedId)
+    }
+
+    @Test
+    fun palletScannerDialog_modoContinuoSwitchAlternaEstadoEMostraBotaoDeRevisao() {
+        var continuousEnabled by mutableStateOf(false)
+        var reviewOpened = false
+        val shippedSaida = Movimentacao(
+            id = "m_saida_cont",
+            tipo = TipoMovimentacao.SAIDA.code,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            sscc = "378989431633758378",
+        )
+        val detected = ParsedGs1Barcode(
+            rawValue = "(00)378989431633758378",
+            displayCode = "(00)378989431633758378",
+            sscc = "378989431633758378",
+            formatLabel = "GS1-128",
+            isGs1Format = true,
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                PalletScannerDialog(
+                    selectedTab = TipoMovimentacao.RETORNO,
+                    onSelectTab = {},
+                    isScanning = false,
+                    scanError = null,
+                    movimentacoesMesmoTipo = emptyList(),
+                    movimentacoesConhecidas = listOf(shippedSaida),
+                    continuousModeEnabled = continuousEnabled,
+                    onToggleContinuousMode = { continuousEnabled = it },
+                    continuousQueueCount = if (continuousEnabled) 2 else 0,
+                    lastContinuousFeedback = if (continuousEnabled) "Adicionado à fila: SKU 2600040" else null,
+                    onOpenContinuousReview = { reviewOpened = true },
+                    initialDetectedBarcode = detected,
+                    onClearError = {},
+                    onBitmapCaptured = { _, _ -> },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Escanear").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Escanear Folha de Palete").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Modo Escaneamento Contínuo").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("scanner_galeria_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("capturar_folha_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_camera_sistema_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("scanner_modo_continuo_switch").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Modo contínuo desativado").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("concluir_escaneamento_continuo_button").assertDoesNotExist()
+
+        // Ativar ícone de modo contínuo ao lado do flash
+        composeTestRule.onNodeWithTag("scanner_modo_continuo_switch").performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(continuousEnabled)
+        composeTestRule.onNodeWithContentDescription("Modo contínuo ativado").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_continuo_feedback_pill").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Adicionar à fila").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("concluir_escaneamento_continuo_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+
+        assertTrue(reviewOpened)
+    }
+
+    @Test
+    fun continuousScanReviewDialog_permiteEditarExcluirEConfirmarAposCompletar() {
+        var queue by mutableStateOf(
+            listOf(
+                ContinuousScanItem(
+                    localId = "item_1",
+                    tipo = TipoMovimentacao.SAIDA,
+                    sku = "2600040",
+                    descricao = "CP RO-170 AT SOLIDO OLEO",
+                    lote = "LO6-272",
+                    quantidade = 6300L,
+                    numeroPaletes = 1L,
+                    matchedBySscc = true,
+                ),
+                ContinuousScanItem(
+                    localId = "item_2",
+                    tipo = TipoMovimentacao.SAIDA,
+                    sku = "2600099",
+                    descricao = "",
+                    lote = "LO6-300",
+                    quantidade = 0L,
+                    numeroPaletes = 1L,
+                ),
+            )
+        )
+        var confirmed = false
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                ContinuousScanReviewDialog(
+                    items = queue,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = listOf("LO6-272", "LO6-300"),
+                    isSubmitting = false,
+                    actionError = null,
+                    onNavigateBackToScanner = {},
+                    onEditItem = { localId, sku, desc, lote, qtd, paletes, produtoId, details ->
+                        queue = queue.map {
+                            if (it.localId == localId) {
+                                it.copy(
+                                    sku = sku,
+                                    descricao = desc,
+                                    lote = lote,
+                                    quantidade = qtd,
+                                    numeroPaletes = paletes,
+                                    produtoId = produtoId,
+                                    palletDetails = details,
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                    },
+                    onDeleteItem = { localId ->
+                        queue = queue.filterNot { it.localId == localId }
+                    },
+                    onConfirmAll = { confirmed = true },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Como item_2 está incompleto, botão de confirmar deve ficar desabilitado
+        composeTestRule.onNodeWithTag("revisao_continua_incompletos_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirmar_todas_leituras_button").assertIsNotEnabled()
+
+        // Rolar até o botão editar do item_1 e abrir o formulário de edição local
+        composeTestRule.onNodeWithTag("editar_continuo_item_item_1").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // Excluir item_2 incompleto desbloqueia confirmação em lote
+        composeTestRule.onNodeWithTag("continuo_review_list")
+            .performScrollToNode(hasTestTag("continuo_item_card_item_2"))
+        composeTestRule.onNodeWithTag("excluir_continuo_item_item_2").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("revisao_continua_incompletos_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("confirmar_todas_leituras_button")
+            .assertIsEnabled()
+            .performClick()
+
+        assertTrue(confirmed)
+    }
+
+    @Test
+    fun decodeBitmapResultFromUri_decodificaImagemValidaERetornaErroParaArquivoInvalido() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempDir = File(context.cacheDir, "gallery_test").apply { mkdirs() }
+        val validFile = File(tempDir, "valid_sheet.png")
+        val bmp = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)
+        validFile.outputStream().use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        bmp.recycle()
+
+        val validResult = decodeBitmapResultFromUri(context, Uri.fromFile(validFile))
+        assertTrue(validResult.isSuccess)
+        val decoded = validResult.getOrThrow()
+        assertEquals(400, decoded.width)
+        assertEquals(Bitmap.Config.ARGB_8888, decoded.config)
+        decoded.recycle()
+        validFile.delete()
+
+        val missingFile = File(tempDir, "missing_sheet.jpg")
+        val invalidResult = decodeBitmapResultFromUri(context, Uri.fromFile(missingFile))
+        assertTrue(invalidResult.isFailure)
+    }
+
+    @Test
+    fun palletScannerDialog_galeriaDisparaLeituraComSucessoEExibeErroQuandoImagemFalha() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempDir = File(context.cacheDir, "gallery_ui_test").apply { mkdirs() }
+        val validFile = File(tempDir, "pallet_valid.png")
+        val bmp = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888)
+        validFile.outputStream().use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        bmp.recycle()
+        val missingFile = File(tempDir, "pallet_missing.png").apply { delete() }
+
+        var nextUriToReturn: Uri? = Uri.fromFile(missingFile)
+        var capturedCount = 0
+        var lastCapturedHadLiveBarcode: ParsedGs1Barcode? = ParsedGs1Barcode(
+            rawValue = "stale",
+            displayCode = "stale",
+            sscc = "stale",
+        )
+
+        val fakeRegistry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int,
+                contract: ActivityResultContract<I, O>,
+                input: I,
+                options: ActivityOptionsCompat?,
+            ) {
+                val result: Any? = when (contract) {
+                    is androidx.activity.result.contract.ActivityResultContracts.RequestPermission -> false
+                    else -> nextUriToReturn
+                }
+                @Suppress("UNCHECKED_CAST")
+                dispatchResult(requestCode, result as O)
+            }
+        }
+        val fakeOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = fakeRegistry
+        }
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides fakeOwner) {
+                TurnoLogTheme {
+                    PalletScannerDialog(
+                        selectedTab = TipoMovimentacao.SAIDA,
+                        onSelectTab = {},
+                        isScanning = false,
+                        scanError = null,
+                        initialDetectedBarcode = ParsedGs1Barcode(
+                            rawValue = "(00)378989431633758378",
+                            displayCode = "(00)378989431633758378",
+                            sscc = "378989431633758378",
+                            formatLabel = "GS1-128",
+                            isGs1Format = true,
+                        ),
+                        onClearError = {},
+                        onBitmapCaptured = { _, liveBarcode ->
+                            capturedCount++
+                            lastCapturedHadLiveBarcode = liveBarcode
+                        },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // 1) Caso arquivo corrompido: deve exibir banner de erro explícito ao usuário
+        composeTestRule.onNodeWithTag("scanner_galeria_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 3_000) {
+            composeTestRule.onAllNodes(hasTestTag("scanner_error_banner")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("scanner_error_banner").assertIsDisplayed()
+        assertEquals(0, capturedCount)
+
+        // 2) Caso imagem válida: deve limpar erro anterior e disparar leitura sem herdar barcode antigo da câmera
+        nextUriToReturn = Uri.fromFile(validFile)
+        composeTestRule.onNodeWithTag("scanner_galeria_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 3_000) {
+            capturedCount == 1
+        }
+        assertEquals(1, capturedCount)
+        assertEquals(null, lastCapturedHadLiveBarcode)
+        composeTestRule.onNodeWithTag("scanner_error_banner").assertDoesNotExist()
+
+        validFile.delete()
+    }
+
+    @Test
+    fun exportarConsolidadoDialog_alternaDiaSemanaMesEExportaPlanilhaUnica() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registros = listOf(
+            RegistroDiarioResumo(
+                registro = RegistroDiario(
+                    id = "reg_c1",
+                    userId = "u1",
+                    dataReferencia = "2026-12-10",
+                    turno = "1º Turno",
+                    setor = "Cozinha",
+                    criadoPorNome = "Ana",
+                ),
+                saidasCount = 2,
+                retornosCount = 0,
+            ),
+            RegistroDiarioResumo(
+                registro = RegistroDiario(
+                    id = "reg_c2",
+                    userId = "u2",
+                    dataReferencia = "2026-12-10",
+                    turno = "2º Turno",
+                    setor = "Embalagem",
+                    criadoPorNome = "Carlos",
+                ),
+                saidasCount = 1,
+                retornosCount = 1,
+            ),
+            RegistroDiarioResumo(
+                registro = RegistroDiario(
+                    id = "reg_c3",
+                    userId = "u1",
+                    dataReferencia = "2026-12-08",
+                    turno = "1º Turno",
+                    setor = "Estufa",
+                    criadoPorNome = "Ana",
+                ),
+                saidasCount = 3,
+                retornosCount = 0,
+            ),
+            RegistroDiarioResumo(
+                registro = RegistroDiario(
+                    id = "reg_c4",
+                    userId = "u1",
+                    dataReferencia = "2026-12-20",
+                    turno = "1º Turno",
+                    setor = "Autoclave",
+                    criadoPorNome = "Ana",
+                ),
+                saidasCount = 1,
+                retornosCount = 0,
+            ),
+        )
+
+        var exportState by mutableStateOf<com.example.ui.viewmodel.ExportUiState>(
+            com.example.ui.viewmodel.ExportUiState.Idle
+        )
+        var capturedScope: com.example.data.export.ConsolidatedExportScope? = null
+        var capturedCount = 0
+        var shareTriggered = false
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.ExportarConsolidadoDialog(
+                    initialScope = com.example.data.export.ConsolidatedExportScope.DIA,
+                    initialAnchorDateIso = "2026-12-10",
+                    allRegistros = registros,
+                    currentUserId = "u1",
+                    canManageOtherAccounts = true,
+                    selectedContaUserId = null,
+                    contasConectadas = emptyList(),
+                    exportState = exportState,
+                    onExportClick = { scopeEscolhido, dataAncora, registrosAlvo, contaEscopoLabel ->
+                        capturedScope = scopeEscolhido
+                        capturedCount = registrosAlvo.size
+                        val entries = registrosAlvo.map {
+                            com.example.data.export.ConsolidatedRegistroEntry(
+                                registro = it.registro,
+                                movimentacoes = listOf(
+                                    Movimentacao(
+                                        id = "m_${it.registro.id}",
+                                        tipo = TipoMovimentacao.SAIDA.code,
+                                        sku = "2600040",
+                                        descricao = "CP RO-170 AT SOLIDO OLEO",
+                                        lote = "LO6-272",
+                                        quantidade = 1000L,
+                                        numeroPaletes = 1L,
+                                    )
+                                ),
+                            )
+                        }
+                        val exported = runBlocking {
+                            com.example.data.export.ReportExporter.exportConsolidatedExcelToDevice(
+                                context = context,
+                                scope = scopeEscolhido,
+                                anchorDateIso = dataAncora,
+                                entries = entries,
+                                contaEscopoLabel = contaEscopoLabel,
+                            ).getOrThrow()
+                        }
+                        exportState = com.example.ui.viewmodel.ExportUiState.Success(exported)
+                    },
+                    onShareClick = { shareTriggered = true },
+                    onOpenFileClick = {},
+                    onRetryReset = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Dia 10/12/2026 possui 2 registros (Cozinha + Embalagem)
+        composeTestRule.onNodeWithTag("resumo_consolidado_preview").performScrollTo()
+        composeTestRule.onNodeWithText("2 registros • 2 setores • 2 turnos", substring = true).assertIsDisplayed()
+
+        // Alternar para Somente minha conta -> filtra para 1 registro de u1
+        composeTestRule.onNodeWithTag("escopo_conta_atual").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("resumo_consolidado_preview").performScrollTo()
+        composeTestRule.onNodeWithText("1 registro • 1 setor • 1 turno", substring = true).assertIsDisplayed()
+
+        // Voltar para Todas as contas
+        composeTestRule.onNodeWithTag("escopo_conta_todas").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Alternar para Semana -> 3 registros (08/12 + 10/12x2)
+        composeTestRule.onNodeWithTag("escopo_consolidado_semana").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("resumo_consolidado_preview").performScrollTo()
+        composeTestRule.onNodeWithText("3 registros • 3 setores • 2 turnos", substring = true).assertIsDisplayed()
+
+        // Alternar para Mês -> 4 registros (todo dezembro)
+        composeTestRule.onNodeWithTag("escopo_consolidado_mes").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("resumo_consolidado_preview").performScrollTo()
+        composeTestRule.onNodeWithText("4 registros • 4 setores • 2 turnos", substring = true).assertIsDisplayed()
+
+        // Avançar para Janeiro/2027 (vazio) -> botão deve ficar desabilitado
+        composeTestRule.onNodeWithTag("consolidado_periodo_proximo_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gerar_excel_consolidado_button").assertIsNotEnabled()
+
+        // Voltar para Dezembro/2026 e gerar Excel consolidado
+        composeTestRule.onNodeWithTag("consolidado_periodo_anterior_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gerar_excel_consolidado_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.data.export.ConsolidatedExportScope.MES, capturedScope)
+        assertEquals(4, capturedCount)
+        composeTestRule.onNodeWithText("Planilha consolidada salva!").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("compartilhar_consolidado_button").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(shareTriggered)
     }
 }

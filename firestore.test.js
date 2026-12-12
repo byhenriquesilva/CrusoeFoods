@@ -588,6 +588,58 @@ test("Connected accounts /contas_conectadas/{userId}: owner creates USUARIO/DEV 
   await assertFails(devDb.doc(`contas_conectadas/${ALICE_UID}`).update({ cargo: "DEV" }));
   await assertSucceeds(devDb.doc(`contas_conectadas/${ALICE_UID}`).update({ cargo: "USUARIO" }));
 
+  // DEV can create a missing connected account doc when assigning ADMIN/USUARIO
+  const missingUid = "legacy_user_999";
+  await assertSucceeds(
+    devDb.doc(`contas_conectadas/${missingUid}`).set({
+      userId: missingUid,
+      nome: "Legacy User",
+      email: "legacy@test.com",
+      cargo: "ADMIN",
+      ultimoAcessoEm: new Date(Date.now() - 1000),
+    })
+  );
+  // DEV still cannot create another user's doc with DEV role or spoofed DEV email
+  await assertFails(
+    devDb.doc("contas_conectadas/legacy_dev_fail").set({
+      userId: "legacy_dev_fail",
+      nome: "Fake Dev",
+      email: "fake@test.com",
+      cargo: "DEV",
+      ultimoAcessoEm: new Date(Date.now() - 1000),
+    })
+  );
+
+  // DEV can repair a legacy incomplete connected account doc while assigning ADMIN
+  const partialLegacyUid = "partial_legacy_777";
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`contas_conectadas/${partialLegacyUid}`).set({
+      nome: "Partial Legacy",
+      email: "partial@test.com",
+      cargo: "USUARIO",
+    });
+  });
+  await assertSucceeds(
+    devDb.doc(`contas_conectadas/${partialLegacyUid}`).update({
+      userId: partialLegacyUid,
+      nome: "Partial Legacy",
+      email: "partial@test.com",
+      cargo: "ADMIN",
+      ultimoAcessoEm: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Regular user cannot create doc for another user
+  await assertFails(
+    aliceDb.doc("contas_conectadas/another_user_uid").set({
+      userId: "another_user_uid",
+      nome: "Another",
+      email: "another@test.com",
+      cargo: "ADMIN",
+      ultimoAcessoEm: new Date(Date.now() - 1000),
+    })
+  );
+
   // DEV can delete a non-DEV account doc
   await assertSucceeds(devDb.doc(`contas_conectadas/${BOB_UID}`).delete());
 });

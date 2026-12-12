@@ -102,8 +102,8 @@ private val MESES_PT = listOf(
 
 private fun newIsoCalendar(): GregorianCalendar {
     return GregorianCalendar(Locale.forLanguageTag("pt-BR")).apply {
-        firstDayOfWeek = Calendar.MONDAY
-        minimalDaysInFirstWeek = 4
+        firstDayOfWeek = Calendar.SUNDAY
+        minimalDaysInFirstWeek = 1
         isLenient = false
     }
 }
@@ -179,21 +179,21 @@ fun calcularIsoWeek(isoDate: String): IsoWeekInfo {
             else -> year
         }
 
-        // Rewind to Monday of this ISO week
-        val mondayCal = (cal.clone() as Calendar).apply {
+        // Rewind to Sunday (start of week) and advance 6 days to Saturday (end of week)
+        val sundayCal = (cal.clone() as Calendar).apply {
             val dow = get(Calendar.DAY_OF_WEEK)
-            val daysFromMonday = if (dow == Calendar.SUNDAY) 6 else dow - Calendar.MONDAY
-            add(Calendar.DAY_OF_MONTH, -daysFromMonday)
+            val daysFromSunday = dow - Calendar.SUNDAY
+            add(Calendar.DAY_OF_MONTH, -daysFromSunday)
         }
-        val sundayCal = (mondayCal.clone() as Calendar).apply {
+        val saturdayCal = (sundayCal.clone() as Calendar).apply {
             add(Calendar.DAY_OF_MONTH, 6)
         }
 
         IsoWeekInfo(
             isoYear = isoYear,
             weekNumber = weekNumber,
-            startIso = formatCalendarToIso(mondayCal),
-            endIso = formatCalendarToIso(sundayCal),
+            startIso = formatCalendarToIso(sundayCal),
+            endIso = formatCalendarToIso(saturdayCal),
         )
     }.getOrElse {
         IsoWeekInfo(2026, 1, isoDate, isoDate)

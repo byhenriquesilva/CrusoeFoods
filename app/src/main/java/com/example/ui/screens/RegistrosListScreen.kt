@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -108,12 +109,14 @@ import com.example.data.model.agruparPorMes
 import com.example.data.model.agruparPorSemana
 import com.example.data.model.filtrarRegistrosComResumo
 import com.example.data.model.formatarTituloPeriodo
+import com.example.data.export.ConsolidatedExportScope
 import com.example.data.export.ReportExporter
 import com.example.ui.components.ApkInstallLaunchResult
 import com.example.ui.components.AtualizacoesGitHubBottomSheet
 import com.example.ui.components.ContaFiltroSelectorCard
 import com.example.ui.components.EditarRegistroBottomSheet
 import com.example.ui.components.ExcluirRegistroConfirmDialog
+import com.example.ui.components.ExportarConsolidadoDialog
 import com.example.ui.components.ExportarRelatorioDialog
 import com.example.ui.components.FiltrosRegistrosBottomSheet
 import com.example.ui.components.OfflineSyncBanner
@@ -228,6 +231,16 @@ fun RegistrosListScreen(
     var registroParaEditar by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
     var registroParaExcluir by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
     var registroParaExportar by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
+    var showConsolidadoDialog by rememberSaveable { mutableStateOf(false) }
+    var consolidadoScopeCode by rememberSaveable { mutableStateOf(ConsolidatedExportScope.DIA.code) }
+    var consolidadoAnchorIso by rememberSaveable { mutableStateOf(todayIsoDate()) }
+
+    val abrirExportarConsolidado: (ConsolidatedExportScope, String) -> Unit = { scopeEscolhido, dataAncora ->
+        viewModel.clearExportState()
+        consolidadoScopeCode = scopeEscolhido.code
+        consolidadoAnchorIso = dataAncora
+        showConsolidadoDialog = true
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -365,6 +378,55 @@ fun RegistrosListScreen(
             onDismiss = {
                 viewModel.clearExportState()
                 registroParaExportar = null
+            },
+        )
+    }
+
+    if (showConsolidadoDialog) {
+        val allRegistrosSnapshot = (registrosState as? UiState.Success)?.data.orEmpty()
+        val initialScope = ConsolidatedExportScope.entries
+            .firstOrNull { it.code == consolidadoScopeCode }
+            ?: ConsolidatedExportScope.DIA
+        ExportarConsolidadoDialog(
+            initialScope = initialScope,
+            initialAnchorDateIso = consolidadoAnchorIso,
+            allRegistros = allRegistrosSnapshot,
+            currentUserId = viewModel.currentUserId,
+            canManageOtherAccounts = canManageOtherAccounts,
+            selectedContaUserId = selectedContaUserId,
+            contasConectadas = contasConectadas,
+            exportState = exportState,
+            onExportClick = { scopeEscolhido, dataAncora, registrosAlvo, contaEscopoLabel ->
+                viewModel.exportarRelatorioConsolidadoExcel(
+                    context = context,
+                    scope = scopeEscolhido,
+                    anchorDateIso = dataAncora,
+                    registrosAlvo = registrosAlvo,
+                    contaEscopoLabel = contaEscopoLabel,
+                )
+            },
+            onShareClick = { exported ->
+                runCatching {
+                    context.startActivity(ReportExporter.buildShareIntent(context, exported))
+                }.onFailure {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Nenhum aplicativo disponível para compartilhar.")
+                    }
+                }
+            },
+            onOpenFileClick = { exported ->
+                runCatching {
+                    context.startActivity(ReportExporter.buildViewIntent(context, exported))
+                }.onFailure {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Nenhum aplicativo instalado para abrir arquivos .${exported.format.extension}.")
+                    }
+                }
+            },
+            onRetryReset = { viewModel.clearExportState() },
+            onDismiss = {
+                viewModel.clearExportState()
+                showConsolidadoDialog = false
             },
         )
     }
@@ -666,6 +728,18 @@ fun RegistrosListScreen(
                                     showOverflowMenu = false
                                     showSetoresSheet = true
                                 },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Exportar consolidado (.xlsx)") },
+                                leadingIcon = { Icon(Icons.Outlined.TableChart, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    abrirExportarConsolidado(
+                                        ConsolidatedExportScope.fromPeriodo(periodoSelecionado),
+                                        anchorDateIso,
+                                    )
+                                },
+                                modifier = Modifier.testTag("menu_exportar_consolidado"),
                             )
                             DropdownMenuItem(
                                 text = { Text("Backup e Restauração") },
@@ -1036,14 +1110,37 @@ fun RegistrosListScreen(
                                         val dias = agruparPorDia(filtrados)
                                         dias.forEach { diaGrupo ->
                                             item(key = "dia_header_${diaGrupo.dataIso}") {
-                                                Text(
-                                                    text = diaGrupo.tituloFormatado,
-                                                    style = MaterialTheme.typography.labelLarge.copy(
-                                                        fontWeight = FontWeight.Bold,
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 6.dp, bottom = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = diaGrupo.tituloFormatado,
+                                                        style = MaterialTheme.typography.labelLarge.copy(
+                                                            fontWeight = FontWeight.Bold,
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    IconButton(
+                                                        onClick = {
+                                                            abrirExportarConsolidado(
+                                                                ConsolidatedExportScope.DIA,
+                                                                diaGrupo.dataIso,
+                                                            )
+                                                        },
+                                                        modifier = Modifier.testTag("exportar_dia_${diaGrupo.dataIso}"),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.TableChart,
+                                                            contentDescription = "Exportar Excel consolidado de ${diaGrupo.tituloFormatado}",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                    }
+                                                }
                                             }
                                             items(
                                                 items = diaGrupo.registros,
@@ -1082,6 +1179,12 @@ fun RegistrosListScreen(
                                                 semana = semana,
                                                 initiallyExpanded = semanas.firstOrNull()?.weekInfo?.key == semana.weekInfo.key,
                                                 showCreator = visualizandoOutraConta,
+                                                onExportarSemanaClick = {
+                                                    abrirExportarConsolidado(
+                                                        ConsolidatedExportScope.SEMANA,
+                                                        semana.weekInfo.startIso,
+                                                    )
+                                                },
                                                 onAbrirRegistro = onAbrirRegistroClick,
                                                 onEditarRegistro = {
                                                     viewModel.clearActionError()
@@ -1106,6 +1209,12 @@ fun RegistrosListScreen(
                                                 mes = mes,
                                                 initiallyExpanded = meses.firstOrNull()?.key == mes.key,
                                                 showCreator = visualizandoOutraConta,
+                                                onExportarMesClick = {
+                                                    abrirExportarConsolidado(
+                                                        ConsolidatedExportScope.MES,
+                                                        "${mes.key}-01",
+                                                    )
+                                                },
                                                 onAbrirRegistro = onAbrirRegistroClick,
                                                 onEditarRegistro = {
                                                     viewModel.clearActionError()
@@ -1159,6 +1268,7 @@ private fun SemanaExpandableCard(
     semana: SemanaGrupo,
     initiallyExpanded: Boolean,
     showCreator: Boolean,
+    onExportarSemanaClick: () -> Unit,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
     onExportarRegistro: (RegistroDiarioResumo) -> Unit,
@@ -1180,7 +1290,7 @@ private fun SemanaExpandableCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1194,6 +1304,16 @@ private fun SemanaExpandableCard(
                         text = qtdLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onExportarSemanaClick,
+                    modifier = Modifier.testTag("exportar_semana_${semana.weekInfo.key}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.TableChart,
+                        contentDescription = "Exportar Excel consolidado da ${semana.titulo}",
+                        tint = MaterialTheme.colorScheme.primary,
                     )
                 }
                 Icon(
@@ -1232,6 +1352,7 @@ private fun MesExpandableCard(
     mes: MesGrupo,
     initiallyExpanded: Boolean,
     showCreator: Boolean,
+    onExportarMesClick: () -> Unit,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
     onExportarRegistro: (RegistroDiarioResumo) -> Unit,
@@ -1253,7 +1374,7 @@ private fun MesExpandableCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1267,6 +1388,16 @@ private fun MesExpandableCard(
                         text = qtdLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onExportarMesClick,
+                    modifier = Modifier.testTag("exportar_mes_${mes.key}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.TableChart,
+                        contentDescription = "Exportar Excel consolidado de ${mes.titulo}",
+                        tint = MaterialTheme.colorScheme.primary,
                     )
                 }
                 Icon(

@@ -1,6 +1,6 @@
 package com.example.data.update
 
-import com.example.BuildConfig
+import com.crusoefoods.BuildConfig
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties

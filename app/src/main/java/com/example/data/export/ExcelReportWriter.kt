@@ -37,16 +37,106 @@ object ExcelReportWriter {
 
     fun generate(registro: RegistroDiario, movimentacoes: List<Movimentacao>): ByteArray {
         val metrics = buildReportSummaryMetrics(movimentacoes)
+        val dataBr = formatReportIsoDateToBr(registro.dataReferencia)
+        val sheetNames = listOf(
+            "Relatório Geral",
+            "Resumo por SKU e Lote",
+            "Totais por Produto",
+        )
         val out = ByteArrayOutputStream(40 * 1024)
         ZipOutputStream(out).use { zip ->
-            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml())
+            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml(sheetNames.size))
             writeZipEntry(zip, "_rels/.rels", rootRelsXml())
-            writeZipEntry(zip, "xl/workbook.xml", workbookXml())
-            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml())
+            writeZipEntry(zip, "xl/workbook.xml", workbookXml(sheetNames))
+            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(sheetNames.size))
             writeZipEntry(zip, "xl/styles.xml", stylesXml())
             writeZipEntry(zip, "xl/worksheets/sheet1.xml", buildDetailedSheetXml(registro, metrics))
-            writeZipEntry(zip, "xl/worksheets/sheet2.xml", buildSummaryBySkuAndLoteSheetXml(registro, metrics))
-            writeZipEntry(zip, "xl/worksheets/sheet3.xml", buildProductTotalsSheetXml(registro, metrics))
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet2.xml",
+                buildSummaryBySkuAndLoteSheetXml(
+                    bannerTitle = "RESUMO POR PRODUTO (SKU) E LOTE — $dataBr (${registro.turno})",
+                    metaText = "Setor: ${registro.setor}   |   Responsável: ${registro.autorDisplay}   |   SKUs: ${metrics.skusDistintos}   |   Lotes: ${metrics.lotesDistintos}",
+                    emptyMessage = "Nenhum SKU ou lote registrado neste dia.",
+                    metrics = metrics,
+                ),
+            )
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet3.xml",
+                buildProductTotalsSheetXml(
+                    bannerTitle = "TOTAIS POR PRODUTO (SKU) — $dataBr (${registro.turno})",
+                    metaText = "Setor: ${registro.setor}   |   Responsável: ${registro.autorDisplay}",
+                    emptyMessage = "Nenhum produto registrado neste dia.",
+                    metrics = metrics,
+                ),
+            )
+        }
+        return out.toByteArray()
+    }
+
+    fun generateConsolidated(
+        scope: ConsolidatedExportScope,
+        anchorDateIso: String,
+        entries: List<ConsolidatedRegistroEntry>,
+        contaEscopoLabel: String? = null,
+    ): ByteArray {
+        val consolidated = buildConsolidatedReportMetrics(entries)
+        val scopeSubtitle = formatConsolidatedScopeSubtitle(scope, anchorDateIso)
+        val scopeConta = contaEscopoLabel?.takeIf { it.isNotBlank() } ?: "Todas as contas"
+        val sheetNames = listOf(
+            "Relatório Geral",
+            "Resumo por Setor e Turno",
+            "Resumo por SKU e Lote",
+            "Totais por Produto",
+        )
+        val out = ByteArrayOutputStream(64 * 1024)
+        ZipOutputStream(out).use { zip ->
+            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml(sheetNames.size))
+            writeZipEntry(zip, "_rels/.rels", rootRelsXml())
+            writeZipEntry(zip, "xl/workbook.xml", workbookXml(sheetNames))
+            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(sheetNames.size))
+            writeZipEntry(zip, "xl/styles.xml", stylesXml())
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet1.xml",
+                buildConsolidatedDetailedSheetXml(
+                    scope = scope,
+                    scopeSubtitle = scopeSubtitle,
+                    contaEscopo = scopeConta,
+                    consolidated = consolidated,
+                ),
+            )
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet2.xml",
+                buildSectorAndShiftSummarySheetXml(
+                    scope = scope,
+                    scopeSubtitle = scopeSubtitle,
+                    contaEscopo = scopeConta,
+                    consolidated = consolidated,
+                ),
+            )
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet3.xml",
+                buildSummaryBySkuAndLoteSheetXml(
+                    bannerTitle = "RESUMO POR PRODUTO (SKU) E LOTE — $scopeSubtitle",
+                    metaText = "Registros: ${consolidated.entriesOrdered.size}   |   Setores: ${consolidated.setoresDistintos}   |   Turnos: ${consolidated.turnosDistintos}   |   SKUs: ${consolidated.summary.skusDistintos}   |   Lotes: ${consolidated.summary.lotesDistintos}",
+                    emptyMessage = "Nenhum SKU ou lote registrado neste período.",
+                    metrics = consolidated.summary,
+                ),
+            )
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet4.xml",
+                buildProductTotalsSheetXml(
+                    bannerTitle = "TOTAIS POR PRODUTO (SKU) — $scopeSubtitle",
+                    metaText = "Registros: ${consolidated.entriesOrdered.size}   |   Setores: ${consolidated.setoresDistintos}   |   Escopo: $scopeConta",
+                    emptyMessage = "Nenhum produto registrado neste período.",
+                    metrics = consolidated.summary,
+                ),
+            )
         }
         return out.toByteArray()
     }
@@ -57,18 +147,18 @@ object ExcelReportWriter {
         zip.closeEntry()
     }
 
-    private fun contentTypesXml(): String = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-          <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
-          <Default Extension="xml" ContentType="application/xml"/>
-          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-          <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-          <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-          <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-        </Types>
-    """.trimIndent()
+    private fun contentTypesXml(sheetCount: Int): String = buildString {
+        appendLine("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        appendLine("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
+        appendLine("""  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>""")
+        appendLine("""  <Default Extension="xml" ContentType="application/xml"/>""")
+        appendLine("""  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>""")
+        for (i in 1..sheetCount) {
+            appendLine("""  <Override PartName="/xl/worksheets/sheet$i.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>""")
+        }
+        appendLine("""  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>""")
+        append("""</Types>""")
+    }
 
     private fun rootRelsXml(): String = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -77,26 +167,27 @@ object ExcelReportWriter {
         </Relationships>
     """.trimIndent()
 
-    private fun workbookXml(): String = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-          <sheets>
-            <sheet name="Relatório Geral" sheetId="1" r:id="rId1"/>
-            <sheet name="Resumo por SKU e Lote" sheetId="2" r:id="rId2"/>
-            <sheet name="Totais por Produto" sheetId="3" r:id="rId3"/>
-          </sheets>
-        </workbook>
-    """.trimIndent()
+    private fun workbookXml(sheetNames: List<String>): String = buildString {
+        appendLine("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        appendLine("""<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">""")
+        appendLine("""  <sheets>""")
+        sheetNames.forEachIndexed { idx, name ->
+            val sheetNum = idx + 1
+            appendLine("""    <sheet name="${escapeXml(name)}" sheetId="$sheetNum" r:id="rId$sheetNum"/>""")
+        }
+        appendLine("""  </sheets>""")
+        append("""</workbook>""")
+    }
 
-    private fun workbookRelsXml(): String = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-          <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
-          <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
-          <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-        </Relationships>
-    """.trimIndent()
+    private fun workbookRelsXml(sheetCount: Int): String = buildString {
+        appendLine("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        appendLine("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
+        for (i in 1..sheetCount) {
+            appendLine("""  <Relationship Id="rId$i" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet$i.xml"/>""")
+        }
+        appendLine("""  <Relationship Id="rId${sheetCount + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>""")
+        append("""</Relationships>""")
+    }
 
     private fun stylesXml(): String = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -343,8 +434,289 @@ object ExcelReportWriter {
         return sb.toString()
     }
 
+    private fun buildConsolidatedDetailedSheetXml(
+        scope: ConsolidatedExportScope,
+        scopeSubtitle: String,
+        contaEscopo: String,
+        consolidated: ConsolidatedReportMetrics,
+    ): String {
+        val metrics = consolidated.summary
+        val rows = consolidated.rowsOrdered
+        val sb = StringBuilder(28 * 1024)
+        val colWidths = listOf(
+            12.0, 13.0, 13.0, 20.0, 15.0, 34.0, 16.0, 12.0, 15.0,
+            11.0, 14.0, 12.0, 14.0, 14.0, 24.0, 22.0, 24.0,
+        )
+        val headers = listOf(
+            "Tipo",
+            "Data",
+            "Turno",
+            "Setor",
+            "SKU",
+            "Descrição",
+            "Lote",
+            "Nº Ordem",
+            "Quantidade",
+            "Paletes",
+            "MP",
+            "Nº Prensa",
+            "Data Fab.",
+            "Hora Criação",
+            "PAL. MP",
+            "SSCC",
+            "Responsável",
+        )
+        val colCount = headers.size
+        val headerRow = 7
+        val firstDataRow = 8
+        val lastDataRow = if (rows.isEmpty()) firstDataRow else firstDataRow + rows.size - 1
+        val totalSaidaRow = lastDataRow + 1
+        val totalRetornoRow = lastDataRow + 2
+
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("""<sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="7" topLeftCell="A8" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>""")
+        sb.append("""<sheetFormatPr defaultRowHeight="20"/>""")
+        sb.append("<cols>")
+        colWidths.forEachIndexed { idx, w ->
+            sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""")
+        }
+        sb.append("</cols>")
+        sb.append("<sheetData>")
+
+        sb.append("""<row r="1" ht="32" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, "CRUSOÉ FOODS — ${scope.tituloRelatorio}", STYLE_BANNER)
+        sb.append("</row>")
+
+        val metaText = "Período: $scopeSubtitle   |   Registros: ${consolidated.entriesOrdered.size}   |   Setores: ${consolidated.setoresDistintos}   |   Turnos: ${consolidated.turnosDistintos}   |   Escopo: $contaEscopo   |   Gerado em: ${formatReportGeneratedAtNow()}"
+        sb.append("""<row r="2" ht="24" customHeight="1">""")
+        appendMergedRowString(sb, 2, colCount, metaText, STYLE_META)
+        sb.append("</row>")
+
+        sb.append("""<row r="3" ht="10" customHeight="1"/>""")
+
+        sb.append("""<row r="4" ht="24" customHeight="1">""")
+        appendStringCell(sb, 4, 0, "Total Saídas (un)", STYLE_KPI_HEADER)
+        appendStringCell(sb, 4, 1, "Paletes Saída", STYLE_KPI_HEADER)
+        appendStringCell(sb, 4, 2, "Total Retornos (un)", STYLE_KPI_HEADER)
+        appendStringCell(sb, 4, 3, "Paletes Retorno", STYLE_KPI_HEADER)
+        appendStringCell(sb, 4, 4, "SKUs Distintos", STYLE_KPI_HEADER)
+        appendStringCell(sb, 4, 5, "Lotes Distintos", STYLE_KPI_HEADER)
+        appendStringCell(sb, 4, 6, "Registros", STYLE_KPI_HEADER)
+        appendStringCell(sb, 4, 7, "Setores", STYLE_KPI_HEADER)
+        sb.append("</row>")
+
+        sb.append("""<row r="5" ht="24" customHeight="1">""")
+        appendNumberCell(sb, 5, 0, metrics.totalSaidaQtd, STYLE_KPI_NUM_SAIDA)
+        appendNumberCell(sb, 5, 1, metrics.totalSaidaPaletes, STYLE_KPI_NUM_SAIDA)
+        appendNumberCell(sb, 5, 2, metrics.totalRetornoQtd, STYLE_KPI_NUM_RETORNO)
+        appendNumberCell(sb, 5, 3, metrics.totalRetornoPaletes, STYLE_KPI_NUM_RETORNO)
+        appendNumberCell(sb, 5, 4, metrics.skusDistintos.toLong(), STYLE_KPI_NUM_NEUTRAL)
+        appendNumberCell(sb, 5, 5, metrics.lotesDistintos.toLong(), STYLE_KPI_NUM_NEUTRAL)
+        appendNumberCell(sb, 5, 6, consolidated.entriesOrdered.size.toLong(), STYLE_KPI_NUM_NEUTRAL)
+        appendNumberCell(sb, 5, 7, consolidated.setoresDistintos.toLong(), STYLE_KPI_NUM_NEUTRAL)
+        sb.append("</row>")
+
+        sb.append("""<row r="6" ht="10" customHeight="1"/>""")
+
+        sb.append("""<row r="$headerRow" ht="26" customHeight="1">""")
+        headers.forEachIndexed { col, title ->
+            appendStringCell(sb, headerRow, col, title, STYLE_TBL_HEADER)
+        }
+        sb.append("</row>")
+
+        val merges = mutableListOf("A1:Q1", "A2:Q2")
+
+        if (rows.isEmpty()) {
+            sb.append("""<row r="$firstDataRow" ht="28" customHeight="1">""")
+            appendMergedRowString(sb, firstDataRow, colCount, "Nenhum lançamento registrado neste período.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+            merges.add("A$firstDataRow:Q$firstDataRow")
+        } else {
+            rows.forEachIndexed { idx, item ->
+                val reg = item.registro
+                val mov = item.movimentacao
+                val r = firstDataRow + idx
+                val isOdd = idx % 2 == 1
+                val textStyle = if (isOdd) STYLE_ROW_TEXT_ODD else STYLE_ROW_TEXT_EVEN
+                val centerStyle = if (isOdd) STYLE_ROW_CENTER_ODD else STYLE_ROW_CENTER_EVEN
+                val numStyle = if (isOdd) STYLE_ROW_NUM_ODD else STYLE_ROW_NUM_EVEN
+                val isSaida = mov.tipo == TipoMovimentacao.SAIDA.code
+                val tipoLabel = if (isSaida) "SAÍDA" else "RETORNO"
+                val tipoStyle = if (isSaida) STYLE_BADGE_SAIDA else STYLE_BADGE_RETORNO
+
+                sb.append("""<row r="$r" ht="22" customHeight="1">""")
+                appendStringCell(sb, r, 0, tipoLabel, tipoStyle)
+                appendStringCell(sb, r, 1, formatReportIsoDateToBr(reg.dataReferencia), centerStyle)
+                appendStringCell(sb, r, 2, reg.turno.ifBlank { "-" }, centerStyle)
+                appendStringCell(sb, r, 3, reg.setor.ifBlank { "-" }, textStyle)
+                appendStringCell(sb, r, 4, mov.sku, centerStyle)
+                appendStringCell(sb, r, 5, mov.descricao, textStyle)
+                appendStringCell(sb, r, 6, mov.lote.ifBlank { "Sem lote" }, centerStyle)
+                appendStringCell(sb, r, 7, mov.numeroOrdem.ifBlank { "-" }, centerStyle)
+                appendNumberCell(sb, r, 8, mov.quantidade, numStyle)
+                appendNumberCell(sb, r, 9, mov.numeroPaletes, numStyle)
+                appendStringCell(sb, r, 10, mov.materiaPrima.ifBlank { "-" }, centerStyle)
+                appendStringCell(sb, r, 11, mov.numeroPrensa.ifBlank { "-" }, centerStyle)
+                appendStringCell(sb, r, 12, mov.dataFabricacao.ifBlank { "-" }, centerStyle)
+                appendStringCell(sb, r, 13, mov.horaCriacao.ifBlank { "-" }, centerStyle)
+                appendStringCell(sb, r, 14, mov.paleteMp.ifBlank { "-" }, centerStyle)
+                appendStringCell(sb, r, 15, mov.sscc.ifBlank { "-" }, centerStyle)
+                appendStringCell(sb, r, 16, reg.autorDisplay, textStyle)
+                sb.append("</row>")
+            }
+
+            sb.append("""<row r="$totalSaidaRow" ht="24" customHeight="1">""")
+            appendStringCell(sb, totalSaidaRow, 0, "TOTAL DE SAÍDAS", STYLE_TOTAL_SAIDA_LABEL)
+            for (c in 1..7) appendStringCell(sb, totalSaidaRow, c, "", STYLE_TOTAL_SAIDA_LABEL)
+            appendFormulaNumberCell(sb, totalSaidaRow, 8, """SUMIF(A$firstDataRow:A$lastDataRow,"SAÍDA",I$firstDataRow:I$lastDataRow)""", metrics.totalSaidaQtd, STYLE_TOTAL_SAIDA_NUM)
+            appendFormulaNumberCell(sb, totalSaidaRow, 9, """SUMIF(A$firstDataRow:A$lastDataRow,"SAÍDA",J$firstDataRow:J$lastDataRow)""", metrics.totalSaidaPaletes, STYLE_TOTAL_SAIDA_NUM)
+            for (c in 10..16) appendStringCell(sb, totalSaidaRow, c, "", STYLE_TOTAL_SAIDA_LABEL)
+            sb.append("</row>")
+            merges.add("A$totalSaidaRow:H$totalSaidaRow")
+            merges.add("K$totalSaidaRow:Q$totalSaidaRow")
+
+            sb.append("""<row r="$totalRetornoRow" ht="24" customHeight="1">""")
+            appendStringCell(sb, totalRetornoRow, 0, "TOTAL DE RETORNOS", STYLE_TOTAL_RETORNO_LABEL)
+            for (c in 1..7) appendStringCell(sb, totalRetornoRow, c, "", STYLE_TOTAL_RETORNO_LABEL)
+            appendFormulaNumberCell(sb, totalRetornoRow, 8, """SUMIF(A$firstDataRow:A$lastDataRow,"RETORNO",I$firstDataRow:I$lastDataRow)""", metrics.totalRetornoQtd, STYLE_TOTAL_RETORNO_NUM)
+            appendFormulaNumberCell(sb, totalRetornoRow, 9, """SUMIF(A$firstDataRow:A$lastDataRow,"RETORNO",J$firstDataRow:J$lastDataRow)""", metrics.totalRetornoPaletes, STYLE_TOTAL_RETORNO_NUM)
+            for (c in 10..16) appendStringCell(sb, totalRetornoRow, c, "", STYLE_TOTAL_RETORNO_LABEL)
+            sb.append("</row>")
+            merges.add("A$totalRetornoRow:H$totalRetornoRow")
+            merges.add("K$totalRetornoRow:Q$totalRetornoRow")
+        }
+
+        sb.append("</sheetData>")
+        if (rows.isNotEmpty()) {
+            sb.append("""<autoFilter ref="A$headerRow:Q$lastDataRow"/>""")
+        }
+        sb.append("""<mergeCells count="${merges.size}">""")
+        merges.forEach { ref -> sb.append("""<mergeCell ref="$ref"/>""") }
+        sb.append("</mergeCells>")
+        sb.append("""<pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/>""")
+        sb.append("</worksheet>")
+        return sb.toString()
+    }
+
+    private fun buildSectorAndShiftSummarySheetXml(
+        scope: ConsolidatedExportScope,
+        scopeSubtitle: String,
+        contaEscopo: String,
+        consolidated: ConsolidatedReportMetrics,
+    ): String {
+        val sb = StringBuilder(14 * 1024)
+        val rows = consolidated.sectorShiftRows
+        val summary = consolidated.summary
+        val colWidths = listOf(13.0, 14.0, 22.0, 24.0, 14.0, 16.0, 15.0, 14.0, 16.0, 15.0)
+        val headers = listOf(
+            "Data",
+            "Turno",
+            "Setor",
+            "Responsável",
+            "Lanç. Saída",
+            "Saídas (Qtd)",
+            "Saídas (Pal.)",
+            "Lanç. Retorno",
+            "Retornos (Qtd)",
+            "Retornos (Pal.)",
+        )
+        val colCount = headers.size
+        val headerRow = 4
+        val firstDataRow = 5
+        val lastDataRow = if (rows.isEmpty()) firstDataRow else firstDataRow + rows.size - 1
+        val totalRow = lastDataRow + 1
+        val merges = mutableListOf("A1:J1", "A2:J2")
+
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("""<sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>""")
+        sb.append("""<sheetFormatPr defaultRowHeight="20"/>""")
+        sb.append("<cols>")
+        colWidths.forEachIndexed { idx, w ->
+            sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""")
+        }
+        sb.append("</cols>")
+        sb.append("<sheetData>")
+
+        sb.append("""<row r="1" ht="30" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, "RESUMO POR SETOR E TURNO — ${scope.label.uppercase()} ($scopeSubtitle)", STYLE_BANNER)
+        sb.append("</row>")
+
+        sb.append("""<row r="2" ht="22" customHeight="1">""")
+        appendMergedRowString(
+            sb,
+            2,
+            colCount,
+            "Registros: ${rows.size}   |   Setores: ${consolidated.setoresDistintos}   |   Turnos: ${consolidated.turnosDistintos}   |   Escopo: $contaEscopo",
+            STYLE_META,
+        )
+        sb.append("</row>")
+
+        sb.append("""<row r="3" ht="10" customHeight="1"/>""")
+
+        sb.append("""<row r="$headerRow" ht="26" customHeight="1">""")
+        headers.forEachIndexed { col, title ->
+            appendStringCell(sb, headerRow, col, title, STYLE_TBL_HEADER)
+        }
+        sb.append("</row>")
+
+        if (rows.isEmpty()) {
+            sb.append("""<row r="$firstDataRow" ht="28" customHeight="1">""")
+            appendMergedRowString(sb, firstDataRow, colCount, "Nenhum registro encontrado neste período.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+            merges.add("A$firstDataRow:J$firstDataRow")
+        } else {
+            rows.forEachIndexed { idx, item ->
+                val r = firstDataRow + idx
+                val isOdd = idx % 2 == 1
+                val textStyle = if (isOdd) STYLE_ROW_TEXT_ODD else STYLE_ROW_TEXT_EVEN
+                val centerStyle = if (isOdd) STYLE_ROW_CENTER_ODD else STYLE_ROW_CENTER_EVEN
+                val numStyle = if (isOdd) STYLE_ROW_NUM_ODD else STYLE_ROW_NUM_EVEN
+
+                sb.append("""<row r="$r" ht="22" customHeight="1">""")
+                appendStringCell(sb, r, 0, formatReportIsoDateToBr(item.dataReferencia), centerStyle)
+                appendStringCell(sb, r, 1, item.turno.ifBlank { "-" }, centerStyle)
+                appendStringCell(sb, r, 2, item.setor.ifBlank { "-" }, textStyle)
+                appendStringCell(sb, r, 3, item.responsavel, textStyle)
+                appendNumberCell(sb, r, 4, item.saidasLancamentos.toLong(), numStyle)
+                appendNumberCell(sb, r, 5, item.saidaQtd, numStyle)
+                appendNumberCell(sb, r, 6, item.saidaPaletes, numStyle)
+                appendNumberCell(sb, r, 7, item.retornosLancamentos.toLong(), numStyle)
+                appendNumberCell(sb, r, 8, item.retornoQtd, numStyle)
+                appendNumberCell(sb, r, 9, item.retornoPaletes, numStyle)
+                sb.append("</row>")
+            }
+
+            sb.append("""<row r="$totalRow" ht="25" customHeight="1">""")
+            appendStringCell(sb, totalRow, 0, "TOTAL GERAL (${rows.size} registro(s))", STYLE_TOTAL_LABEL)
+            for (c in 1..3) appendStringCell(sb, totalRow, c, "", STYLE_TOTAL_LABEL)
+            appendFormulaNumberCell(sb, totalRow, 4, "SUM(E$firstDataRow:E$lastDataRow)", rows.sumOf { it.saidasLancamentos.toLong() }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 5, "SUM(F$firstDataRow:F$lastDataRow)", summary.totalSaidaQtd, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 6, "SUM(G$firstDataRow:G$lastDataRow)", summary.totalSaidaPaletes, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 7, "SUM(H$firstDataRow:H$lastDataRow)", rows.sumOf { it.retornosLancamentos.toLong() }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 8, "SUM(I$firstDataRow:I$lastDataRow)", summary.totalRetornoQtd, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 9, "SUM(J$firstDataRow:J$lastDataRow)", summary.totalRetornoPaletes, STYLE_TOTAL_NUM)
+            sb.append("</row>")
+            merges.add("A$totalRow:D$totalRow")
+        }
+
+        sb.append("</sheetData>")
+        if (rows.isNotEmpty()) {
+            sb.append("""<autoFilter ref="A$headerRow:J$lastDataRow"/>""")
+        }
+        sb.append("""<mergeCells count="${merges.size}">""")
+        merges.forEach { ref -> sb.append("""<mergeCell ref="$ref"/>""") }
+        sb.append("</mergeCells>")
+        sb.append("""<pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/>""")
+        sb.append("</worksheet>")
+        return sb.toString()
+    }
+
     private fun buildSummaryBySkuAndLoteSheetXml(
-        registro: RegistroDiario,
+        bannerTitle: String,
+        metaText: String,
+        emptyMessage: String,
         metrics: ReportSummaryMetrics,
     ): String {
         val sb = StringBuilder(16 * 1024)
@@ -367,17 +739,11 @@ object ExcelReportWriter {
         sb.append("<sheetData>")
 
         sb.append("""<row r="1" ht="30" customHeight="1">""")
-        appendMergedRowString(sb, 1, 6, "RESUMO POR PRODUTO (SKU) E LOTE — ${formatReportIsoDateToBr(registro.dataReferencia)} (${registro.turno})", STYLE_BANNER)
+        appendMergedRowString(sb, 1, 6, bannerTitle, STYLE_BANNER)
         sb.append("</row>")
 
         sb.append("""<row r="2" ht="22" customHeight="1">""")
-        appendMergedRowString(
-            sb,
-            2,
-            6,
-            "Setor: ${registro.setor}   |   Responsável: ${registro.autorDisplay}   |   SKUs: ${metrics.skusDistintos}   |   Lotes: ${metrics.lotesDistintos}",
-            STYLE_META,
-        )
+        appendMergedRowString(sb, 2, 6, metaText, STYLE_META)
         sb.append("</row>")
 
         sb.append("""<row r="3" ht="10" customHeight="1"/>""")
@@ -391,7 +757,7 @@ object ExcelReportWriter {
         val hasData = metrics.saidasPorSku.isNotEmpty() || metrics.retornosPorSku.isNotEmpty()
         if (!hasData) {
             sb.append("""<row r="$firstDataRow" ht="28" customHeight="1">""")
-            appendMergedRowString(sb, firstDataRow, 6, "Nenhum SKU ou lote registrado neste dia.", STYLE_EMPTY_MSG)
+            appendMergedRowString(sb, firstDataRow, 6, emptyMessage, STYLE_EMPTY_MSG)
             sb.append("</row>")
             merges.add("A$firstDataRow:F$firstDataRow")
         } else {
@@ -486,7 +852,9 @@ object ExcelReportWriter {
     }
 
     private fun buildProductTotalsSheetXml(
-        registro: RegistroDiario,
+        bannerTitle: String,
+        metaText: String,
+        emptyMessage: String,
         metrics: ReportSummaryMetrics,
     ): String {
         val sb = StringBuilder(10 * 1024)
@@ -520,11 +888,11 @@ object ExcelReportWriter {
         sb.append("<sheetData>")
 
         sb.append("""<row r="1" ht="30" customHeight="1">""")
-        appendMergedRowString(sb, 1, 8, "TOTAIS POR PRODUTO (SKU) — ${formatReportIsoDateToBr(registro.dataReferencia)} (${registro.turno})", STYLE_BANNER)
+        appendMergedRowString(sb, 1, 8, bannerTitle, STYLE_BANNER)
         sb.append("</row>")
 
         sb.append("""<row r="2" ht="22" customHeight="1">""")
-        appendMergedRowString(sb, 2, 8, "Setor: ${registro.setor}   |   Responsável: ${registro.autorDisplay}", STYLE_META)
+        appendMergedRowString(sb, 2, 8, metaText, STYLE_META)
         sb.append("</row>")
 
         sb.append("""<row r="3" ht="10" customHeight="1"/>""")
@@ -537,7 +905,7 @@ object ExcelReportWriter {
 
         if (products.isEmpty()) {
             sb.append("""<row r="$firstDataRow" ht="28" customHeight="1">""")
-            appendMergedRowString(sb, firstDataRow, 8, "Nenhum produto registrado neste dia.", STYLE_EMPTY_MSG)
+            appendMergedRowString(sb, firstDataRow, 8, emptyMessage, STYLE_EMPTY_MSG)
             sb.append("</row>")
             merges.add("A$firstDataRow:H$firstDataRow")
         } else {

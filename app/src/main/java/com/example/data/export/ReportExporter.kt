@@ -54,6 +54,43 @@ object ReportExporter {
         }
     }
 
+    suspend fun exportConsolidatedExcelToDevice(
+        context: Context,
+        scope: ConsolidatedExportScope,
+        anchorDateIso: String,
+        entries: List<ConsolidatedRegistroEntry>,
+        contaEscopoLabel: String? = null,
+    ): Result<ExportedReportFile> = withContext(Dispatchers.IO) {
+        runCatching {
+            val fileName = buildConsolidatedExportFileName(scope, anchorDateIso)
+            val bytes = ExcelReportWriter.generateConsolidated(
+                scope = scope,
+                anchorDateIso = anchorDateIso,
+                entries = entries,
+                contaEscopoLabel = contaEscopoLabel,
+            )
+
+            val shareDir = File(context.cacheDir, CACHE_EXPORTS_DIR).apply { mkdirs() }
+            cleanupOldCachedExports(shareDir, keepFileName = fileName)
+            val shareFile = File(shareDir, fileName)
+            shareFile.writeBytes(bytes)
+
+            val savedLabel = saveVisibleDeviceCopy(
+                context = context,
+                fileName = fileName,
+                mimeType = ExportFormat.EXCEL.mimeType,
+                bytes = bytes,
+            )
+
+            ExportedReportFile(
+                fileName = fileName,
+                savedLocationLabel = savedLabel,
+                shareFile = shareFile,
+                format = ExportFormat.EXCEL,
+            )
+        }
+    }
+
     private fun saveVisibleDeviceCopy(
         context: Context,
         fileName: String,

@@ -28,12 +28,17 @@ import com.example.data.model.isValidIsoDate
 import com.example.data.model.normalizarTextoBusca
 import com.example.data.model.normalizeSscc
 import com.example.data.model.parseIsoDateParts
+import com.example.data.scanner.ContinuousScanItem
 import com.example.data.scanner.parseGs1Barcode
 import com.example.data.scanner.parsePalletSheetFromOcrText
+import com.example.data.export.ConsolidatedExportScope
+import com.example.data.export.ConsolidatedRegistroEntry
 import com.example.data.export.ExcelReportWriter
 import com.example.data.export.ExportFormat
 import com.example.data.export.WordReportWriter
+import com.example.data.export.buildConsolidatedExportFileName
 import com.example.data.export.buildExportFileName
+import com.example.data.export.filtrarRegistrosParaConsolidado
 import com.example.data.update.compareSemanticVersions
 import com.example.data.update.formatFileSizePtBr
 import com.example.data.update.isTrustedDownloadUrl
@@ -88,22 +93,32 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun visualizarPorSemana_usaPadraoIso8601InicioSegundaFeira() {
-        // 2026-11-15 is Sunday -> ISO Week 46 (2026-11-09 Mon to 2026-11-15 Sun)
-        val w46 = calcularIsoWeek("2026-11-15")
+    fun visualizarPorSemana_iniciaNoDomingoETerminaNoSabado() {
+        // 2026-11-12 is Thursday -> Week 46 (2026-11-08 Sun to 2026-11-14 Sat)
+        val w46 = calcularIsoWeek("2026-11-12")
         assertEquals(46, w46.weekNumber)
-        assertEquals("2026-11-09", w46.startIso)
-        assertEquals("2026-11-15", w46.endIso)
+        assertEquals("2026-11-08", w46.startIso)
+        assertEquals("2026-11-14", w46.endIso)
 
-        // 2026-11-16 is Monday -> ISO Week 47 (2026-11-16 Mon to 2026-11-22 Sun)
-        val w47 = calcularIsoWeek("2026-11-16")
-        assertEquals(47, w47.weekNumber)
-        assertEquals("2026-11-16", w47.startIso)
-        assertEquals("2026-11-22", w47.endIso)
+        // 2026-11-15 is Sunday and 2026-11-16 is Monday -> both in Week 47 (2026-11-15 Sun to 2026-11-21 Sat)
+        val w47Sun = calcularIsoWeek("2026-11-15")
+        val w47Mon = calcularIsoWeek("2026-11-16")
+        val w47Sat = calcularIsoWeek("2026-11-21")
+        assertEquals(47, w47Sun.weekNumber)
+        assertEquals("2026-11-15", w47Sun.startIso)
+        assertEquals("2026-11-21", w47Sun.endIso)
+        assertEquals(w47Sun, w47Mon)
+        assertEquals(w47Sun, w47Sat)
+
+        // Cross-year week consistency: 2025-12-28 (Sun) to 2026-01-03 (Sat)
+        val w1Start = calcularIsoWeek("2025-12-28")
+        val w1End = calcularIsoWeek("2026-01-03")
+        assertEquals(w1Start, w1End)
+        assertEquals("2025-12-28", w1Start.startIso)
+        assertEquals("2026-01-03", w1Start.endIso)
 
         val semanas = agruparPorSemana(sampleResumos())
-        assertTrue(semanas.any { it.weekInfo.weekNumber == 46 && it.intervalo == "09/11/2026 a 15/11/2026" })
-        assertTrue(semanas.any { it.weekInfo.weekNumber == 47 && it.intervalo == "16/11/2026 a 22/11/2026" })
+        assertTrue(semanas.any { it.weekInfo.weekNumber == 47 && it.intervalo == "15/11/2026 a 21/11/2026" })
     }
 
     @Test
@@ -119,7 +134,7 @@ class ExampleUnitTest {
         assertEquals(12, ano2026.meses.size)
         val nov2026 = ano2026.meses.first { it.month == 11 }
         assertEquals(3, nov2026.totalRegistros)
-        assertEquals(2, nov2026.semanas.size) // Week 47 and Week 46
+        assertEquals(1, nov2026.semanas.size) // 2026-11-15 (Sun) and 2026-11-16 (Mon) share Week 47 (Sun-Sat)
         assertEquals(0, ano2026.meses.first { it.month == 1 }.totalRegistros)
     }
 
@@ -863,5 +878,191 @@ class ExampleUnitTest {
             preferenciaTipoOpostoDe = TipoMovimentacao.RETORNO,
         )
         assertEquals("m_saida_1", encontradoParaRetorno?.id)
+    }
+
+    @Test
+    fun continuousScanItem_validaCamposObrigatoriosEConverteParaMovimentacao() {
+        val incompleto = ContinuousScanItem(
+            localId = "tmp_1",
+            tipo = TipoMovimentacao.SAIDA,
+            sku = "2600040",
+            descricao = "",
+            quantidade = 0L,
+        )
+        assertEquals(false, incompleto.isValidForSave)
+
+        val completo = ContinuousScanItem(
+            localId = "tmp_2",
+            tipo = TipoMovimentacao.RETORNO,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            produtoId = "prod_1",
+            palletDetails = com.example.data.model.PalletDetails(
+                numeroOrdem = "18",
+                sscc = "378989431633758378",
+            ),
+            matchedBySscc = true,
+        )
+        assertTrue(completo.isValidForSave)
+        val mov = completo.toMovimentacao()
+        assertEquals("tmp_2", mov.id)
+        assertEquals(TipoMovimentacao.RETORNO.code, mov.tipo)
+        assertEquals("2600040", mov.sku)
+        assertEquals("378989431633758378", mov.sscc)
+    }
+
+    @Test
+    fun excelReportWriter_consolidado_geraQuatroAbasComSetoresTurnosETotais() {
+        val reg1 = RegistroDiario(
+            id = "r_dia_1",
+            userId = "u1",
+            dataReferencia = "2026-12-10",
+            turno = "1º Turno",
+            setor = "Cozinha",
+            criadoPorNome = "Ana",
+        )
+        val reg2 = RegistroDiario(
+            id = "r_dia_2",
+            userId = "u2",
+            dataReferencia = "2026-12-11",
+            turno = "2º Turno",
+            setor = "Embalagem",
+            criadoPorNome = "Carlos",
+        )
+        val entries = listOf(
+            ConsolidatedRegistroEntry(
+                registro = reg1,
+                movimentacoes = listOf(
+                    Movimentacao(
+                        id = "m1",
+                        tipo = TipoMovimentacao.SAIDA.code,
+                        sku = "2600040",
+                        descricao = "CP RO-170 AT SOLIDO OLEO",
+                        lote = "LO6-272",
+                        quantidade = 6000L,
+                        numeroPaletes = 2L,
+                    ),
+                ),
+            ),
+            ConsolidatedRegistroEntry(
+                registro = reg2,
+                movimentacoes = listOf(
+                    Movimentacao(
+                        id = "m2",
+                        tipo = TipoMovimentacao.SAIDA.code,
+                        sku = "2600040",
+                        descricao = "CP RO-170 AT SOLIDO OLEO",
+                        lote = "LO6-272",
+                        quantidade = 4000L,
+                        numeroPaletes = 1L,
+                    ),
+                    Movimentacao(
+                        id = "m3",
+                        tipo = TipoMovimentacao.RETORNO.code,
+                        sku = "2600055",
+                        descricao = "ATUM RALADO OLEO",
+                        lote = "LR6-010",
+                        quantidade = 500L,
+                        numeroPaletes = 1L,
+                    ),
+                ),
+            ),
+        )
+
+        val bytes = ExcelReportWriter.generateConsolidated(
+            scope = ConsolidatedExportScope.SEMANA,
+            anchorDateIso = "2026-12-10",
+            entries = entries,
+            contaEscopoLabel = "Todas as contas",
+        )
+        val entriesMap = unzipXmlEntries(bytes)
+
+        assertTrue(entriesMap.containsKey("xl/worksheets/sheet1.xml"))
+        assertTrue(entriesMap.containsKey("xl/worksheets/sheet2.xml"))
+        assertTrue(entriesMap.containsKey("xl/worksheets/sheet3.xml"))
+        assertTrue(entriesMap.containsKey("xl/worksheets/sheet4.xml"))
+        entriesMap.filterKeys { it.endsWith(".xml") || it.endsWith(".rels") }.forEach { (_, xml) ->
+            assertValidXml(xml)
+        }
+
+        val contentTypes = entriesMap.getValue("[Content_Types].xml")
+        assertTrue(contentTypes.contains("/xl/worksheets/sheet4.xml"))
+
+        val workbook = entriesMap.getValue("xl/workbook.xml")
+        assertTrue(workbook.contains("Relatório Geral"))
+        assertTrue(workbook.contains("Resumo por Setor e Turno"))
+        assertTrue(workbook.contains("Resumo por SKU e Lote"))
+        assertTrue(workbook.contains("Totais por Produto"))
+
+        val sheet1 = entriesMap.getValue("xl/worksheets/sheet1.xml")
+        assertTrue(sheet1.contains("RELATÓRIO CONSOLIDADO DA SEMANA"))
+        assertTrue(sheet1.contains("Cozinha"))
+        assertTrue(sheet1.contains("Embalagem"))
+        assertTrue(sheet1.contains("SUMIF(A8:A10,&quot;SAÍDA&quot;,I8:I10)"))
+        assertTrue(sheet1.contains("<v>10000</v>"))
+        assertTrue(sheet1.contains("<v>500</v>"))
+
+        val sheet2 = entriesMap.getValue("xl/worksheets/sheet2.xml")
+        assertTrue(sheet2.contains("RESUMO POR SETOR E TURNO"))
+        assertTrue(sheet2.contains("TOTAL GERAL (2 registro(s))"))
+        assertTrue(sheet2.contains("SUM(F5:F6)"))
+
+        val sheet3 = entriesMap.getValue("xl/worksheets/sheet3.xml")
+        assertTrue(sheet3.contains("SUBTOTAL SKU 2600040"))
+        assertTrue(sheet3.contains("<v>10000</v>"))
+
+        val sheet4 = entriesMap.getValue("xl/worksheets/sheet4.xml")
+        assertTrue(sheet4.contains("TOTAL GERAL (2 produto(s))"))
+    }
+
+    @Test
+    fun consolidatedExportScope_filtraPorDiaSemanaMesENomeiaArquivos() {
+        val list = listOf(
+            RegistroDiarioResumo(
+                registro = RegistroDiario(id = "r_dia_1", userId = "u1", dataReferencia = "2026-11-15", turno = "1º Turno", setor = "Cozinha"),
+                saidasCount = 2,
+            ),
+            RegistroDiarioResumo(
+                registro = RegistroDiario(id = "r_dia_2", userId = "u2", dataReferencia = "2026-11-15", turno = "2º Turno", setor = "Embalagem"),
+                saidasCount = 1,
+            ),
+            RegistroDiarioResumo(
+                registro = RegistroDiario(id = "r_sem", userId = "u1", dataReferencia = "2026-11-12", turno = "1º Turno", setor = "Estufa"),
+                saidasCount = 1,
+            ),
+            RegistroDiarioResumo(
+                registro = RegistroDiario(id = "r_mes", userId = "u1", dataReferencia = "2026-11-20", turno = "1º Turno", setor = "Autoclave"),
+                saidasCount = 1,
+            ),
+        )
+
+        val diaTodos = filtrarRegistrosParaConsolidado(list, ConsolidatedExportScope.DIA, "2026-11-15", null)
+        assertEquals(listOf("r_dia_1", "r_dia_2"), diaTodos.map { it.registro.id })
+
+        val diaSoU1 = filtrarRegistrosParaConsolidado(list, ConsolidatedExportScope.DIA, "2026-11-15", "u1")
+        assertEquals(listOf("r_dia_1"), diaSoU1.map { it.registro.id })
+
+        val semanaTodos = filtrarRegistrosParaConsolidado(list, ConsolidatedExportScope.SEMANA, "2026-11-15", null)
+        // Semana de 2026-11-15 (Dom) a 2026-11-21 (Sab) inclui r_dia_1, r_dia_2 (15/11) e r_mes (20/11); exclui r_sem (12/11)
+        assertEquals(listOf("r_dia_1", "r_dia_2", "r_mes"), semanaTodos.map { it.registro.id })
+
+        val mesTodos = filtrarRegistrosParaConsolidado(list, ConsolidatedExportScope.MES, "2026-11-15", null)
+        assertEquals(listOf("r_sem", "r_dia_1", "r_dia_2", "r_mes"), mesTodos.map { it.registro.id })
+
+        assertEquals(
+            "Consolidado_Dia_2026-11-15.xlsx",
+            buildConsolidatedExportFileName(ConsolidatedExportScope.DIA, "2026-11-15"),
+        )
+        assertEquals(
+            "Consolidado_2026-W47.xlsx",
+            buildConsolidatedExportFileName(ConsolidatedExportScope.SEMANA, "2026-11-15"),
+        )
+        assertEquals(
+            "Consolidado_Mes_2026-11.xlsx",
+            buildConsolidatedExportFileName(ConsolidatedExportScope.MES, "2026-11-15"),
+        )
     }
 }

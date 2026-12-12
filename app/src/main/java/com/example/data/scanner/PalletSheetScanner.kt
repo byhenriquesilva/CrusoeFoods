@@ -3,9 +3,11 @@ package com.example.data.scanner
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import com.example.data.model.Movimentacao
 import com.example.data.model.PalletDetails
@@ -78,6 +80,46 @@ data class ScannedPalletData(
         quantidade = quantidade.coerceAtLeast(0L),
         numeroPaletes = 1L,
         produtoId = matchedProduto?.id.orEmpty(),
+        materiaPrima = palletDetails.materiaPrima,
+        numeroPrensa = palletDetails.numeroPrensa,
+        numeroOrdem = palletDetails.numeroOrdem,
+        dataFabricacao = palletDetails.dataFabricacao,
+        horaCriacao = palletDetails.horaCriacao,
+        paleteMp = palletDetails.paleteMp,
+        sscc = palletDetails.sscc,
+        codigoBarras = palletDetails.codigoBarras,
+    )
+}
+
+data class ContinuousScanItem(
+    val localId: String = java.util.UUID.randomUUID().toString(),
+    val tipo: TipoMovimentacao,
+    val sku: String = "",
+    val descricao: String = "",
+    val lote: String = "",
+    val quantidade: Long = 0L,
+    val numeroPaletes: Long = 1L,
+    val produtoId: String = "",
+    val palletDetails: PalletDetails = PalletDetails(),
+    val matchedBySscc: Boolean = false,
+) {
+    val isValidForSave: Boolean
+        get() = sku.isNotBlank() &&
+            descricao.isNotBlank() &&
+            quantidade in TurnoLogLimits.MIN_QUANTIDADE..TurnoLogLimits.MAX_QUANTIDADE
+
+    fun toMovimentacao(): Movimentacao = Movimentacao(
+        id = localId,
+        tipo = tipo.code,
+        sku = sku,
+        descricao = descricao,
+        lote = lote,
+        quantidade = quantidade.coerceAtLeast(0L),
+        numeroPaletes = numeroPaletes.coerceIn(
+            TurnoLogLimits.MIN_PALETES,
+            TurnoLogLimits.MAX_PALETES,
+        ),
+        produtoId = produtoId,
         materiaPrima = palletDetails.materiaPrima,
         numeroPrensa = palletDetails.numeroPrensa,
         numeroOrdem = palletDetails.numeroOrdem,
@@ -431,25 +473,81 @@ fun prepareBitmapForAnalysis(bitmap: Bitmap): Bitmap {
     return Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
 }
 
-fun decodeBitmapSafelyFromUri(context: Context, uri: Uri): Bitmap? {
+fun decodeBitmapSafelyFromUri(context: Context, uri: Uri): Bitmap? =
+    decodeBitmapResultFromUri(context, uri).getOrNull()
+
+fun decodeBitmapResultFromUri(context: Context, uri: Uri): Result<Bitmap> {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val imageDecoderResult = runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val width = info.size.width
+                val height = info.size.height
+                val maxDim = max(width, height)
+                if (maxDim > 1280 && maxDim > 0) {
+                    val scale = 1280f / maxDim.toFloat()
+                    decoder.setTargetSize(
+                        (width * scale).roundToInt().coerceAtLeast(1),
+                        (height * scale).roundToInt().coerceAtLeast(1),
+                    )
+                }
+            }
+        }
+        val decoded = imageDecoderResult.getOrNull()
+        if (decoded != null && !decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
+            return Result.success(ensureSoftwareArgb8888Bitmap(decoded))
+        }
+    }
+
+    return runCatching {
+        val decoded = decodeViaBitmapFactory(context, uri)
+            ?: throw IllegalStateException(
+                "Não foi possível abrir a foto selecionada. Tente outra imagem ou use a câmera."
+            )
+        ensureSoftwareArgb8888Bitmap(decoded)
+    }
+}
+
+private fun decodeViaBitmapFactory(context: Context, uri: Uri): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, bounds)
-    } ?: return null
+    val streamOpened = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+            true
+        } ?: false
+    }.getOrDefault(false)
 
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-    var sampleSize = 1
-    while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > 1280) {
-        sampleSize *= 2
-    }
-
-    val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, decodeOpts)
+    val decoded = if (streamOpened && bounds.outWidth > 0 && bounds.outHeight > 0) {
+        var sampleSize = 1
+        while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > 1280) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        }
+    } else {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val fdBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, fdBounds)
+            if (fdBounds.outWidth <= 0 || fdBounds.outHeight <= 0) {
+                BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor)
+            } else {
+                var sampleSize = 1
+                while (max(fdBounds.outWidth / sampleSize, fdBounds.outHeight / sampleSize) > 1280) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decodeOpts)
+            }
+        }
     } ?: return null
 
     val rotationDegrees = runCatching {
@@ -457,7 +555,7 @@ fun decodeBitmapSafelyFromUri(context: Context, uri: Uri): Bitmap? {
             when (
                 ExifInterface(exifStream).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
+                    ExifInterface.ORIENTATION_NORMAL,
                 )
             ) {
                 ExifInterface.ORIENTATION_ROTATE_90 -> 90f
@@ -469,6 +567,19 @@ fun decodeBitmapSafelyFromUri(context: Context, uri: Uri): Bitmap? {
     }.getOrDefault(0f)
 
     return rotateBitmapIfNeeded(decoded, rotationDegrees)
+}
+
+private fun ensureSoftwareArgb8888Bitmap(bitmap: Bitmap): Bitmap {
+    val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        bitmap.config == Bitmap.Config.HARDWARE
+    if (!isHardware && bitmap.config == Bitmap.Config.ARGB_8888) {
+        return bitmap
+    }
+    val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return bitmap
+    if (converted !== bitmap && !bitmap.isRecycled) {
+        bitmap.recycle()
+    }
+    return converted
 }
 
 fun rotateBitmapIfNeeded(bitmap: Bitmap, rotationDegrees: Float): Bitmap {

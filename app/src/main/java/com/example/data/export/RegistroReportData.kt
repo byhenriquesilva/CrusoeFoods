@@ -145,12 +145,216 @@ fun buildReportSummaryMetrics(movimentacoes: List<Movimentacao>): ReportSummaryM
     )
 }
 
+enum class ConsolidatedExportScope(
+    val code: String,
+    val label: String,
+    val tituloRelatorio: String,
+) {
+    DIA(
+        code = "dia",
+        label = "Dia Completo",
+        tituloRelatorio = "RELATÓRIO CONSOLIDADO DO DIA",
+    ),
+    SEMANA(
+        code = "semana",
+        label = "Semana",
+        tituloRelatorio = "RELATÓRIO CONSOLIDADO DA SEMANA",
+    ),
+    MES(
+        code = "mes",
+        label = "Mês",
+        tituloRelatorio = "RELATÓRIO CONSOLIDADO DO MÊS",
+    );
+
+    fun toPeriodoVisualizacao(): com.example.data.model.PeriodoVisualizacao = when (this) {
+        DIA -> com.example.data.model.PeriodoVisualizacao.DIA
+        SEMANA -> com.example.data.model.PeriodoVisualizacao.SEMANA
+        MES -> com.example.data.model.PeriodoVisualizacao.MES
+    }
+
+    companion object {
+        fun fromPeriodo(periodo: com.example.data.model.PeriodoVisualizacao): ConsolidatedExportScope = when (periodo) {
+            com.example.data.model.PeriodoVisualizacao.DIA -> DIA
+            com.example.data.model.PeriodoVisualizacao.SEMANA -> SEMANA
+            com.example.data.model.PeriodoVisualizacao.MES -> MES
+            com.example.data.model.PeriodoVisualizacao.ANO -> MES
+        }
+    }
+}
+
+data class ConsolidatedRegistroEntry(
+    val registro: RegistroDiario,
+    val movimentacoes: List<Movimentacao>,
+)
+
+data class ConsolidatedMovimentacaoRow(
+    val registro: RegistroDiario,
+    val movimentacao: Movimentacao,
+)
+
+data class SectorShiftSummaryRow(
+    val dataReferencia: String,
+    val turno: String,
+    val setor: String,
+    val responsavel: String,
+    val saidasLancamentos: Int,
+    val saidaQtd: Long,
+    val saidaPaletes: Long,
+    val retornosLancamentos: Int,
+    val retornoQtd: Long,
+    val retornoPaletes: Long,
+)
+
+data class ConsolidatedReportMetrics(
+    val entriesOrdered: List<ConsolidatedRegistroEntry>,
+    val rowsOrdered: List<ConsolidatedMovimentacaoRow>,
+    val sectorShiftRows: List<SectorShiftSummaryRow>,
+    val summary: ReportSummaryMetrics,
+    val setoresDistintos: Int,
+    val turnosDistintos: Int,
+)
+
+fun buildConsolidatedReportMetrics(
+    entries: List<ConsolidatedRegistroEntry>,
+): ConsolidatedReportMetrics {
+    val entriesOrdered = entries.sortedWith(
+        compareBy<ConsolidatedRegistroEntry> { it.registro.dataReferencia }
+            .thenBy { it.registro.turno }
+            .thenBy { it.registro.setor.trim().lowercase() }
+            .thenBy { it.registro.id }
+    )
+    val allMovs = entriesOrdered.flatMap { it.movimentacoes }
+    val summary = buildReportSummaryMetrics(allMovs)
+
+    val rowsOrdered = entriesOrdered
+        .flatMap { entry ->
+            entry.movimentacoes.map { mov ->
+                ConsolidatedMovimentacaoRow(registro = entry.registro, movimentacao = mov)
+            }
+        }
+        .sortedWith(
+            compareBy<ConsolidatedMovimentacaoRow> { if (it.movimentacao.tipo == TipoMovimentacao.SAIDA.code) 0 else 1 }
+                .thenBy { it.registro.dataReferencia }
+                .thenBy { it.registro.turno }
+                .thenBy { it.registro.setor.trim().lowercase() }
+                .thenBy { it.movimentacao.sku.trim().uppercase() }
+                .thenBy { it.movimentacao.lote.trim().uppercase() }
+                .thenBy { it.movimentacao.lancadoEm?.seconds ?: 0L }
+        )
+
+    val sectorShiftRows = entriesOrdered.map { entry ->
+        val saidas = entry.movimentacoes.filter { it.tipo == TipoMovimentacao.SAIDA.code }
+        val retornos = entry.movimentacoes.filter { it.tipo == TipoMovimentacao.RETORNO.code }
+        SectorShiftSummaryRow(
+            dataReferencia = entry.registro.dataReferencia,
+            turno = entry.registro.turno,
+            setor = entry.registro.setor,
+            responsavel = entry.registro.autorDisplay,
+            saidasLancamentos = saidas.size,
+            saidaQtd = saidas.sumOf { it.quantidade },
+            saidaPaletes = saidas.sumOf { it.numeroPaletes },
+            retornosLancamentos = retornos.size,
+            retornoQtd = retornos.sumOf { it.quantidade },
+            retornoPaletes = retornos.sumOf { it.numeroPaletes },
+        )
+    }
+
+    val setoresDistintos = entriesOrdered.map { it.registro.setor.trim().lowercase() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .size
+    val turnosDistintos = entriesOrdered.map { it.registro.turno.trim().lowercase() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .size
+
+    return ConsolidatedReportMetrics(
+        entriesOrdered = entriesOrdered,
+        rowsOrdered = rowsOrdered,
+        sectorShiftRows = sectorShiftRows,
+        summary = summary,
+        setoresDistintos = setoresDistintos,
+        turnosDistintos = turnosDistintos,
+    )
+}
+
+fun filtrarRegistrosParaConsolidado(
+    registros: List<com.example.data.model.RegistroDiarioResumo>,
+    scope: ConsolidatedExportScope,
+    anchorIso: String,
+    targetContaUserId: String? = null,
+): List<com.example.data.model.RegistroDiarioResumo> {
+    val contaFilter = targetContaUserId?.trim()?.takeIf { it.isNotBlank() }
+    val modo = scope.toPeriodoVisualizacao()
+    return registros
+        .filter { item ->
+            val matchesConta = contaFilter == null || item.registro.userId == contaFilter
+            val matchesPeriodo = com.example.data.model.pertenceAoPeriodo(
+                dataIso = item.registro.dataReferencia,
+                anchorIso = anchorIso,
+                modo = modo,
+            )
+            matchesConta && matchesPeriodo
+        }
+        .sortedWith(
+            compareBy<com.example.data.model.RegistroDiarioResumo> { it.registro.dataReferencia }
+                .thenBy { it.registro.turno }
+                .thenBy { it.registro.setor.trim().lowercase() }
+        )
+}
+
+fun formatConsolidatedScopeSubtitle(
+    scope: ConsolidatedExportScope,
+    anchorDateIso: String,
+): String {
+    return when (scope) {
+        ConsolidatedExportScope.DIA -> "Dia ${formatReportIsoDateToBr(anchorDateIso)}"
+        ConsolidatedExportScope.SEMANA -> {
+            val w = com.example.data.model.calcularIsoWeek(anchorDateIso)
+            val weekNum = w.weekNumber.toString().padStart(2, '0')
+            "Semana $weekNum (${formatReportIsoDateToBr(w.startIso)} a ${formatReportIsoDateToBr(w.endIso)})"
+        }
+        ConsolidatedExportScope.MES -> {
+            val parts = com.example.data.model.parseIsoDateParts(anchorDateIso)
+            if (parts != null) {
+                "${com.example.data.model.nomeMesCapitalizado(parts.second)} de ${parts.first}"
+            } else {
+                anchorDateIso
+            }
+        }
+    }
+}
+
 fun buildExportFileName(registro: RegistroDiario, format: ExportFormat): String {
     val datePart = registro.dataReferencia.trim().ifBlank { "sem_data" }
         .replace(Regex("[^0-9A-Za-z_-]"), "-")
     val turnoPart = sanitizeFileSegment(registro.turno.ifBlank { "Turno" })
     val setorPart = sanitizeFileSegment(registro.setor.ifBlank { "Setor" }).take(28)
     return "Relatorio_${datePart}_${turnoPart}_${setorPart}.${format.extension}"
+}
+
+fun buildConsolidatedExportFileName(
+    scope: ConsolidatedExportScope,
+    anchorDateIso: String,
+): String {
+    val safeDate = anchorDateIso.trim().ifBlank { "sem_data" }
+        .replace(Regex("[^0-9A-Za-z_-]"), "-")
+    return when (scope) {
+        ConsolidatedExportScope.DIA -> "Consolidado_Dia_$safeDate.xlsx"
+        ConsolidatedExportScope.SEMANA -> {
+            val w = com.example.data.model.calcularIsoWeek(anchorDateIso)
+            "Consolidado_${w.key}.xlsx"
+        }
+        ConsolidatedExportScope.MES -> {
+            val parts = com.example.data.model.parseIsoDateParts(anchorDateIso)
+            val ym = if (parts != null) {
+                "%04d-%02d".format(Locale.US, parts.first, parts.second)
+            } else {
+                safeDate
+            }
+            "Consolidado_Mes_$ym.xlsx"
+        }
+    }
 }
 
 private fun sanitizeFileSegment(input: String): String {
