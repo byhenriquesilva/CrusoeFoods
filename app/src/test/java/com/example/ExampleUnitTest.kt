@@ -5,6 +5,7 @@ import com.example.data.model.ContaConectada
 import com.example.data.model.FiltroExistencia
 import com.example.data.model.FiltroRegistros
 import com.example.data.model.Movimentacao
+import com.example.data.model.PalletDetails
 import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroDiario
@@ -15,6 +16,7 @@ import com.example.data.model.agruparPorAno
 import com.example.data.model.agruparPorDia
 import com.example.data.model.agruparPorMes
 import com.example.data.model.agruparPorSemana
+import com.example.data.model.buildPalletUniqueDocumentId
 import com.example.data.model.calcularIsoWeek
 import com.example.data.model.construirResumoContasConectadas
 import com.example.data.model.correspondeBuscaTexto
@@ -1065,4 +1067,56 @@ class ExampleUnitTest {
             buildConsolidatedExportFileName(ConsolidatedExportScope.MES, "2026-11-15"),
         )
     }
+
+    @Test
+    fun buildPalletUniqueDocumentId_geraIdDeterministicoESeguroParaSsccEChavePalete() {
+        val idSsccA = buildPalletUniqueDocumentId(
+            tipo = TipoMovimentacao.SAIDA,
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            palletDetails = PalletDetails(sscc = "(00) 378989431633758378", numeroOrdem = "18"),
+        )
+        val idSsccB = buildPalletUniqueDocumentId(
+            tipo = TipoMovimentacao.SAIDA,
+            descricao = "Outro",
+            lote = "Outro",
+            palletDetails = PalletDetails(codigoBarras = "00378989431633758378"),
+        )
+        assertEquals("pal_sscc_SAIDA_378989431633758378", idSsccA)
+        assertEquals(idSsccA, idSsccB)
+
+        val idRetorno = buildPalletUniqueDocumentId(
+            tipo = TipoMovimentacao.RETORNO,
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            palletDetails = PalletDetails(sscc = "378989431633758378"),
+        )
+        assertEquals("pal_sscc_RETORNO_378989431633758378", idRetorno)
+        assertTrue(idSsccA != idRetorno)
+
+        val idChave1 = buildPalletUniqueDocumentId(
+            tipo = TipoMovimentacao.SAIDA,
+            descricao = "  cp ro-170  at sólido óleo ",
+            lote = "lo6-272",
+            palletDetails = PalletDetails(numeroOrdem = " 18 "),
+        )
+        val idChave2 = buildPalletUniqueDocumentId(
+            tipo = TipoMovimentacao.SAIDA,
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            palletDetails = PalletDetails(numeroOrdem = "18"),
+        )
+        assertTrue(idChave1 != null && idChave1.startsWith("pal_key_SAIDA_"))
+        assertEquals(idChave1, idChave2)
+        assertTrue(idChave1!!.matches(Regex("^[a-zA-Z0-9_\\-]+$")))
+
+        val idSemOrdem = buildPalletUniqueDocumentId(
+            tipo = TipoMovimentacao.SAIDA,
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            palletDetails = PalletDetails(),
+        )
+        assertEquals(null, idSemOrdem)
+    }
 }
+

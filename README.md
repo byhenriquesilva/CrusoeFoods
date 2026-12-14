@@ -5,7 +5,7 @@
 **Controle Inteligente de Movimentação Diária de Paletes, Lotes e Estoque**
 
 <p>
-  <img src="https://img.shields.io/badge/Vers%C3%A3o-1.1.10-006D77?style=for-the-badge&logo=android&logoColor=white" alt="Versão 1.1.10" />
+  <img src="https://img.shields.io/badge/Vers%C3%A3o-1.2-006D77?style=for-the-badge&logo=android&logoColor=white" alt="Versão 1.2" />
   <img src="https://img.shields.io/badge/Android-7.0%2B_(API_24)-3DDC84?style=for-the-badge&logo=android&logoColor=black" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -13,13 +13,13 @@
 
 <br/>
 
-<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.1.10/CrusoeFoods.apk">
-  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20Baixar%20a%20%C3%BAltima%20vers%C3%A3o-v1.1.10%20(APK)-006D77?style=for-the-badge&logo=android&logoColor=white&labelColor=0F4C5C" alt="📥 Baixar a última versão" height="46" />
+<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.2/CrusoeFoods.apk">
+  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20Baixar%20a%20%C3%BAltima%20vers%C3%A3o-v1.2%20(APK)-006D77?style=for-the-badge&logo=android&logoColor=white&labelColor=0F4C5C" alt="📥 Baixar a última versão" height="46" />
 </a>
 
 <p>
   <sub>
-    <a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.1.10/CrusoeFoods.apk">📥 Download direto: <strong>CrusoeFoods.apk (v1.1.10)</strong></a>
+    <a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.2/CrusoeFoods.apk">📥 Download direto: <strong>CrusoeFoods.apk (v1.2)</strong></a>
     &nbsp;•&nbsp;
     <a href="https://github.com/byhenriquesilva/CrusoeFoods/releases">📋 Ver todas as versões</a>
   </sub>
@@ -69,8 +69,8 @@ Aplicativo Android desenvolvido para agilizar o registro diário de **Saídas** 
 
 <div align="center">
 
-<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.1.10/CrusoeFoods.apk">
-  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20BAIXAR%20CRUSOEFOODS.APK-v1.1.10-047857?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B" alt="Baixar CrusoeFoods.apk v1.1.10" height="44" />
+<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.2/CrusoeFoods.apk">
+  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20BAIXAR%20CRUSOEFOODS.APK-v1.2-047857?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B" alt="Baixar CrusoeFoods.apk v1.2" height="44" />
 </a>
 
 </div>

@@ -68,6 +68,7 @@ import com.example.ui.components.ContasConectadasBottomSheet
 import com.example.ui.components.ContinuousScanReviewDialog
 import com.example.ui.components.ExcluirRegistroConfirmDialog
 import com.example.ui.components.MovimentacaoDetalheDialog
+import com.example.ui.components.MovimentacaoFormBody
 import com.example.ui.components.MovimentacaoFormSheet
 import com.example.ui.components.OfflineSyncBanner
 import com.example.ui.components.PalletScannerDialog
@@ -1387,8 +1388,8 @@ class ExampleRobolectricTest {
         assertEquals(1, submitCount)
         assertEquals("", lastSubmittedDetails?.numeroOrdem)
 
-        // Preenche Nº de Ordem no campo principal sem expandir os dados extras
-        composeTestRule.onNodeWithTag("input_numero_ordem").performScrollTo().performTextInput("42")
+        // Preenche Nº de Ordem no campo principal sem expandir os dados extras (aceita apenas dígitos)
+        composeTestRule.onNodeWithTag("input_numero_ordem").performScrollTo().performTextInput("4a2b")
         composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
@@ -2288,4 +2289,76 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("compartilhar_consolidado_button").performScrollTo().assertIsDisplayed().performClick()
         assertTrue(shareTriggered)
     }
+
+    @Test
+    fun movimentacaoDetalheDialog_confirmacaoPosScan_exibeBotaoOkERetornaAoRegistro() {
+        var dismissed = false
+        val mov = Movimentacao(
+            id = "pal_sscc_SAIDA_378989431633758378",
+            tipo = TipoMovimentacao.SAIDA.code,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            numeroOrdem = "18",
+            sscc = "378989431633758378",
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoDetalheDialog(
+                    movimentacao = mov,
+                    isNewlySavedConfirmation = true,
+                    onDismiss = { dismissed = true },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Palete Escaneado").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Salvo no registro").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirmar_palete_ok_button").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(dismissed)
+    }
+
+    @Test
+    fun movimentacaoFormBody_quandoJaSalvo_ocultaErroExibeAvisoSuaveEBotaoOk() {
+        var dismissed = false
+        var submitted = false
+        val draft = Movimentacao(
+            tipo = TipoMovimentacao.SAIDA.code,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            numeroOrdem = "18",
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoFormBody(
+                    tipo = TipoMovimentacao.SAIDA,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = emptyList(),
+                    scannedDraft = draft,
+                    isAlreadySaved = true,
+                    isSubmitting = false,
+                    serverError = "Timeout aguardando confirmação do servidor",
+                    onDismiss = { dismissed = true },
+                    onSubmit = { _, _, _, _, _, _, _ -> submitted = true },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Este palete já está salvo neste registro.").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Timeout aguardando confirmação do servidor").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("ok_movimentacao_button").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(dismissed)
+        assertEquals(false, submitted)
+    }
 }
+

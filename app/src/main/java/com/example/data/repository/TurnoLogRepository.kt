@@ -16,6 +16,7 @@ import com.example.data.model.SetorCadastrado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
+import com.example.data.model.buildPalletUniqueDocumentId
 import com.example.data.model.isValidIsoDate
 import com.example.data.sync.isDeviceOnline
 import com.example.data.update.AtualizacaoConfig
@@ -54,7 +55,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
-import java.util.UUID
+import java.util.concurrent.TimeoutException
 
 private const val SERVER_ACK_TIMEOUT_MS = 2500L
 private const val SYNC_WAIT_TIMEOUT_MS = 8000L
@@ -65,6 +66,10 @@ data class BackupRestoreSummary(
     val produtosRestaurados: Int,
     val setoresRestaurados: Int,
 )
+
+class DuplicatePalletException(
+    message: String = "Este produto já está registrado neste registro (SSCC ou descrição, lote e nº de ordem iguais).",
+) : IllegalStateException(message)
 
 class TurnoLogRepository(
     private val db: FirebaseFirestore,
@@ -120,14 +125,26 @@ class TurnoLogRepository(
         opType: OperationType,
         path: String,
     ) {
-        task.addOnFailureListener { error ->
-            handleFirestoreError(error, opType, path, auth)
-        }
         if (!isOnlineProvider()) {
             return
         }
-        withTimeoutOrNull(SERVER_ACK_TIMEOUT_MS) {
-            task.await()
+        try {
+            withTimeoutOrNull(SERVER_ACK_TIMEOUT_MS) {
+                task.await()
+            } ?: return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                e.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+            ) {
+                return
+            }
+            handleFirestoreError(e, opType, path, auth)
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, opType, path, auth)
+            throw e
         }
     }
 
@@ -235,9 +252,9 @@ class TurnoLogRepository(
         }
         val pathLabel = if (includeAllAccounts) "registros_diarios(collectionGroup)" else "users/$userId/registros_diarios"
         val scopeKey = if (includeAllAccounts) {
-            "registros_all_${UUID.randomUUID()}"
+            "registros_all_$userId"
         } else {
-            "registros_${userId}_${UUID.randomUUID()}"
+            "registros_$userId"
         }
         emitAll(
             query.snapshots(MetadataChanges.INCLUDE)
@@ -329,7 +346,7 @@ class TurnoLogRepository(
         val collectionRef = db.collection("users").document(userId)
             .collection("registros_diarios").document(registroId)
             .collection("movimentacoes")
-        val scopeKey = "movs_${userId}_${registroId}_${UUID.randomUUID()}"
+        val scopeKey = "movs_${userId}_${registroId}"
         emitAll(
             collectionRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
@@ -358,7 +375,7 @@ class TurnoLogRepository(
     @Suppress("UNUSED_PARAMETER")
     fun observeProdutos(userId: String): Flow<List<ProdutoCatalogo>> = flow {
         val collectionRef = db.collection("produtos")
-        val scopeKey = "produtos_global_${UUID.randomUUID()}"
+        val scopeKey = "produtos_global"
         emitAll(
             collectionRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
@@ -403,7 +420,7 @@ class TurnoLogRepository(
     @Suppress("UNUSED_PARAMETER")
     fun observeSetores(userId: String): Flow<List<SetorCadastrado>> = flow {
         val collectionRef = db.collection("setores")
-        val scopeKey = "setores_global_${UUID.randomUUID()}"
+        val scopeKey = "setores_global"
         emitAll(
             collectionRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
@@ -550,7 +567,11 @@ class TurnoLogRepository(
             "atualizadoEm" to FieldValue.serverTimestamp(),
         )
         return try {
-            commitWriteOfflineSafe(docRef.update(updates), OperationType.UPDATE, docRef.path)
+            commitWriteOfflineSafe(
+                docRef.set(updates, com.google.firebase.firestore.SetOptions.merge()),
+                OperationType.UPDATE,
+                docRef.path,
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -614,7 +635,7 @@ class TurnoLogRepository(
                     commitWriteOfflineSafe(batch.commit(), OperationType.DELETE, regRef.path)
                 }
             }
-            clearPendingScopesWithPrefix("movs_${targetUid}_${registroId}_")
+            clearPendingScopesWithPrefix("movs_${targetUid}_${registroId}")
 
             Result.success(DeletedRegistroSnapshot(registro = registro, movimentacoes = movimentacoes))
         } catch (e: CancellationException) {
@@ -703,6 +724,7 @@ class TurnoLogRepository(
         produtoId: String = "",
         palletDetails: PalletDetails = PalletDetails(),
         ownerUserId: String? = null,
+        preventDuplicatePallet: Boolean = false,
     ): Result<String> {
         val uid = try {
             requireUserId()
@@ -722,9 +744,24 @@ class TurnoLogRepository(
         }
 
         val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
-        val docRef = db.collection("users").document(targetUid)
+        val movsColRef = db.collection("users").document(targetUid)
             .collection("registros_diarios").document(registroDiarioId)
-            .collection("movimentacoes").document()
+            .collection("movimentacoes")
+        val deterministicId = if (preventDuplicatePallet) {
+            buildPalletUniqueDocumentId(
+                tipo = tipo,
+                descricao = trimmedDesc,
+                lote = trimmedLote,
+                palletDetails = trimmedPallet,
+            )?.takeIf(::isSafeDocId)
+        } else {
+            null
+        }
+        val docRef = if (deterministicId != null) {
+            movsColRef.document(deterministicId)
+        } else {
+            movsColRef.document()
+        }
 
         val payload = mutableMapOf<String, Any>(
             "userId" to targetUid,
@@ -742,13 +779,69 @@ class TurnoLogRepository(
         }
         putPalletDetailsIfPresent(payload, trimmedPallet)
         return try {
-            commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            if (deterministicId != null) {
+                if (isOnlineProvider()) {
+                    val committedViaTx = try {
+                        withTimeoutOrNull(SERVER_ACK_TIMEOUT_MS) {
+                            db.runTransaction { transaction ->
+                                val snapshot = transaction.get(docRef)
+                                if (snapshot.exists()) {
+                                    throw DuplicatePalletException()
+                                }
+                                transaction.set(docRef, payload)
+                                true
+                            }.await()
+                        } ?: false
+                    } catch (e: FirebaseFirestoreException) {
+                        if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                            e.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+                        ) {
+                            false
+                        } else {
+                            throw e
+                        }
+                    }
+
+                    if (!committedViaTx) {
+                        val cached = try {
+                            docRef.get(Source.CACHE).await()
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (cached?.exists() == true) {
+                            throw DuplicatePalletException()
+                        }
+                        commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+                    }
+                } else {
+                    val cached = try {
+                        docRef.get(Source.CACHE).await()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (cached?.exists() == true) {
+                        throw DuplicatePalletException()
+                    }
+                    commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+                }
+            } else {
+                commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path, auth)
+        } catch (e: DuplicatePalletException) {
             Result.failure(e)
+        } catch (e: Exception) {
+            val duplicateError = generateSequence<Throwable>(e) { it.cause }
+                .filterIsInstance<DuplicatePalletException>()
+                .firstOrNull()
+            if (duplicateError != null) {
+                Result.failure(duplicateError)
+            } else {
+                handleFirestoreError(e, OperationType.CREATE, docRef.path, auth)
+                Result.failure(e)
+            }
         }
     }
 
@@ -803,7 +896,11 @@ class TurnoLogRepository(
             "codigoBarras" to trimmedPallet.codigoBarras,
         )
         return try {
-            commitWriteOfflineSafe(docRef.update(updates), OperationType.UPDATE, docRef.path)
+            commitWriteOfflineSafe(
+                docRef.set(updates, com.google.firebase.firestore.SetOptions.merge()),
+                OperationType.UPDATE,
+                docRef.path,
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -957,12 +1054,13 @@ class TurnoLogRepository(
                 return Result.failure(IllegalArgumentException("Já existe outro produto cadastrado com o SKU $trimmedSku."))
             }
             commitWriteOfflineSafe(
-                docRef.update(
+                docRef.set(
                     mapOf(
                         "sku" to trimmedSku,
                         "nomeItem" to trimmedNome,
                         "atualizadoEm" to FieldValue.serverTimestamp(),
-                    )
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge(),
                 ),
                 OperationType.UPDATE,
                 docRef.path,
@@ -1136,11 +1234,12 @@ class TurnoLogRepository(
                 return Result.failure(IllegalArgumentException("Já existe outro setor cadastrado com o nome \"$trimmedNome\"."))
             }
             commitWriteOfflineSafe(
-                docRef.update(
+                docRef.set(
                     mapOf(
                         "nome" to trimmedNome,
                         "atualizadoEm" to FieldValue.serverTimestamp(),
-                    )
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge(),
                 ),
                 OperationType.UPDATE,
                 docRef.path,
@@ -1394,7 +1493,7 @@ class TurnoLogRepository(
                         snap.getTimestamp("ultimoAcessoEm") != null
                 if (hasCompleteSchema) {
                     commitWriteOfflineSafe(
-                        docRef.update(mapOf("cargo" to novoCargo.code)),
+                        docRef.set(mapOf("cargo" to novoCargo.code), com.google.firebase.firestore.SetOptions.merge()),
                         OperationType.UPDATE,
                         docRef.path,
                     )
@@ -1407,7 +1506,7 @@ class TurnoLogRepository(
                         "ultimoAcessoEm" to (snap.getTimestamp("ultimoAcessoEm") ?: FieldValue.serverTimestamp()),
                     )
                     commitWriteOfflineSafe(
-                        docRef.update(repairedUpdates),
+                        docRef.set(repairedUpdates, com.google.firebase.firestore.SetOptions.merge()),
                         OperationType.UPDATE,
                         docRef.path,
                     )

@@ -259,4 +259,28 @@ fun encontrarPaleteConhecidoPorSscc(
     return matches.firstOrNull()
 }
 
+fun buildPalletUniqueDocumentId(
+    tipo: TipoMovimentacao,
+    descricao: String,
+    lote: String,
+    palletDetails: PalletDetails,
+): String? {
+    val normSscc = normalizeSscc(palletDetails.sscc)
+        .ifBlank { normalizeSscc(palletDetails.codigoBarras) }
+    if (normSscc.isNotBlank() && normSscc.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' }) {
+        return "pal_sscc_${tipo.code}_$normSscc"
+    }
 
+    val normDesc = normalizarTextoBusca(descricao)
+    val normLote = normalizarTextoBusca(lote)
+    val normOrdem = normalizarTextoBusca(palletDetails.numeroOrdem)
+    if (normDesc.isNotBlank() && normLote.isNotBlank() && normOrdem.isNotBlank()) {
+        val rawKey = "${tipo.code}|$normDesc|$normLote|$normOrdem"
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(rawKey.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(16).joinToString("") { "%02x".format(it) }
+        return "pal_key_${tipo.code}_$hex"
+    }
+
+    return null
+}

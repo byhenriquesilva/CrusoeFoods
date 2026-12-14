@@ -847,8 +847,9 @@ fun PalletScannerDialog(
 
                 if (displayedScanError != null) {
                     Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
+                        color = Color(0xE61E2430),
                         shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("scanner_error_banner"),
@@ -860,13 +861,17 @@ fun PalletScannerDialog(
                             Text(
                                 text = displayedScanError,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                color = Color.White.copy(alpha = 0.92f),
                             )
                             OutlinedButton(
                                 onClick = {
                                     capturedPreviewBitmap = null
                                     clearAllScanErrors()
                                 },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = Color.White,
+                                ),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
                                 modifier = Modifier.align(Alignment.End),
                             ) {
                                 Text("Tentar novamente")

@@ -14,11 +14,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.turnolog.vxrpkq"
+    applicationId = "com.aistudio.turnolog.wmfdxr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.1.10"
+    versionCode = 8
+    versionName = "1.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

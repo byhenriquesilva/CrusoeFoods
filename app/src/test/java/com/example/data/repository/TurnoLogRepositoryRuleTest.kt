@@ -1469,6 +1469,88 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
         assertTrue(aposExclusaoFinal.none { it.id == setorId })
     }
 
+    @Test
+    fun adicionarMovimentacao_preventDuplicatePallet_bloqueiaDuplicadoComTransacaoEPermiteRetorno() = runBlocking {
+        val uid = signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+
+        val regId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.criarRegistroDiario("2026-12-10", "1º Turno", "Expedição").getOrThrow()
+        }
+        val pallet = PalletDetails(
+            numeroOrdem = "18",
+            sscc = "378989431633758378",
+            codigoBarras = "(00)378989431633758378",
+        )
+
+        val saidaId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.adicionarMovimentacao(
+                registroDiarioId = regId,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 6300L,
+                numeroPaletes = 1L,
+                palletDetails = pallet,
+                preventDuplicatePallet = true,
+            ).getOrThrow()
+        }
+        assertEquals("pal_sscc_SAIDA_378989431633758378", saidaId)
+
+        // Segunda tentativa na mesma aba (SAIDA) com mesmo SSCC falha atomicamente na transação
+        val dupResult = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.adicionarMovimentacao(
+                registroDiarioId = regId,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 6300L,
+                numeroPaletes = 1L,
+                palletDetails = pallet,
+                preventDuplicatePallet = true,
+            )
+        }
+        assertTrue(dupResult.isFailure)
+        assertTrue(dupResult.exceptionOrNull() is DuplicatePalletException)
+
+        // Na aba RETORNO, o mesmo SSCC é permitido normalmente
+        val retornoId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.adicionarMovimentacao(
+                registroDiarioId = regId,
+                tipo = TipoMovimentacao.RETORNO,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 6300L,
+                numeroPaletes = 1L,
+                palletDetails = pallet,
+                preventDuplicatePallet = true,
+            ).getOrThrow()
+        }
+        assertEquals("pal_sscc_RETORNO_378989431633758378", retornoId)
+
+        // Excluir a saída libera o palete para ser escaneado novamente
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.excluirMovimentacao(regId, saidaId, ownerUserId = uid).getOrThrow()
+        }
+        val relancadoId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.adicionarMovimentacao(
+                registroDiarioId = regId,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 6300L,
+                numeroPaletes = 1L,
+                palletDetails = pallet,
+                preventDuplicatePallet = true,
+            ).getOrThrow()
+        }
+        assertEquals(saidaId, relancadoId)
+    }
+
     private companion object {
         const val ALICE_EMAIL = "alice.turnolog@test.com"
         const val BOB_EMAIL = "bob.turnolog@test.com"

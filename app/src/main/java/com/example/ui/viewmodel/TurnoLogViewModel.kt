@@ -382,8 +382,18 @@ class TurnoLogViewModel(
     init {
         viewModelScope.launch {
             repository.registrarContaConectada()
-            repository.migrarProdutosLocaisParaGlobal()
-            if (repository.migrarSetoresLocaisEPadroesParaGlobal().isSuccess) {
+            // Executa migração de dados legacy para globais apenas uma vez por usuário,
+            // evitando re-leitura/re-gravação desnecessária a cada criação do ViewModel.
+            val migrationKey = "migration_legacy_to_global_v1_done_$currentUserId"
+            val alreadyMigrated = prefs?.getBoolean(migrationKey, false) ?: false
+            if (!alreadyMigrated) {
+                val prodResult = repository.migrarProdutosLocaisParaGlobal()
+                val setorResult = repository.migrarSetoresLocaisEPadroesParaGlobal()
+                if (prodResult.isSuccess && setorResult.isSuccess) {
+                    _setoresSeedConcluido.value = true
+                    prefs?.edit()?.putBoolean(migrationKey, true)?.apply()
+                }
+            } else {
                 _setoresSeedConcluido.value = true
             }
         }
@@ -731,6 +741,7 @@ class TurnoLogViewModel(
         liveBarcode: ParsedGs1Barcode? = null,
         onAutoSaved: (sku: String, quantidade: Long) -> Unit,
         onNeedsReview: (Movimentacao) -> Unit,
+        onAutoSavedMovimentacao: (Movimentacao) -> Unit = {},
     ) {
         if (_isScanningPallet.value || _isSubmitting.value) return
         val resolvedOwner = ownerUserId.ifBlank { currentUserId }
@@ -746,7 +757,10 @@ class TurnoLogViewModel(
                     catalogoProdutos = produtosCatalogo.value,
                 )
                 scanResult.onFailure { err ->
-                    _scanError.value = err.localizedMessage ?: "Não foi possível ler os dados da folha."
+                    _scanError.value = friendlyActionError(
+                        err,
+                        "Não foi possível ler os dados da folha. Tente enquadrar melhor.",
+                    )
                 }.onSuccess { scanned ->
                     val matchedProduto = produtosCatalogo.value.firstOrNull {
                         it.sku.trim().equals(scanned.referencia, ignoreCase = true)
@@ -787,15 +801,31 @@ class TurnoLogViewModel(
                             produtoId = matchedProduto?.id.orEmpty(),
                             palletDetails = scanned.palletDetails,
                             ownerUserId = resolvedOwner,
+                            preventDuplicatePallet = true,
                         )
-                        saveResult.onSuccess {
+                        saveResult.onSuccess { savedId ->
+                            val savedMov = scanned.toDraftMovimentacao(tipo, matchedProduto).copy(
+                                id = savedId,
+                                userId = resolvedOwner,
+                                registroDiarioId = registroDiarioId,
+                                descricao = resolvedDesc,
+                                lancadoEm = com.google.firebase.Timestamp.now(),
+                            )
                             onAutoSaved(scanned.referencia, scanned.quantidade)
+                            onAutoSavedMovimentacao(savedMov)
                         }.onFailure { err ->
-                            _actionError.value = err.localizedMessage ?: "Não foi possível salvar a folha escaneada."
-                            onNeedsReview(scanned.toDraftMovimentacao(tipo, matchedProduto))
+                            if (err is com.example.data.repository.DuplicatePalletException) {
+                                _scanError.value = err.localizedMessage ?: DUPLICATE_PALLET_MESSAGE
+                            } else {
+                                _actionError.value = friendlyActionError(
+                                    err,
+                                    "Confira os dados abaixo antes de salvar.",
+                                )
+                                onNeedsReview(scanned.toDraftMovimentacao(tipo, matchedProduto))
+                            }
                         }
                     } else {
-                        _actionError.value = "Confira ou complete os campos que não puderam ser lidos automaticamente."
+                        _actionError.value = null
                         onNeedsReview(scanned.toDraftMovimentacao(tipo, matchedProduto))
                     }
                 }
@@ -815,6 +845,7 @@ class TurnoLogViewModel(
         forceReviewOnly: Boolean = false,
         onAutoSaved: (sku: String, quantidade: Long) -> Unit,
         onNeedsReview: (Movimentacao) -> Unit,
+        onAutoSavedMovimentacao: (Movimentacao) -> Unit = {},
     ) {
         if (_isScanningPallet.value || _isSubmitting.value) return
         val resolvedOwner = ownerUserId.ifBlank { currentUserId }
@@ -886,12 +917,28 @@ class TurnoLogViewModel(
                         produtoId = matchedProduto?.id ?: known?.produtoId.orEmpty(),
                         palletDetails = merged.palletDetails,
                         ownerUserId = resolvedOwner,
+                        preventDuplicatePallet = true,
                     )
-                    saveResult.onSuccess {
+                    saveResult.onSuccess { savedId ->
+                        val savedMov = merged.toDraftMovimentacao(tipo, matchedProduto).copy(
+                            id = savedId,
+                            userId = resolvedOwner,
+                            registroDiarioId = registroDiarioId,
+                            descricao = resolvedDesc,
+                            lancadoEm = com.google.firebase.Timestamp.now(),
+                        )
                         onAutoSaved(merged.referencia, merged.quantidade)
+                        onAutoSavedMovimentacao(savedMov)
                     }.onFailure { err ->
-                        _actionError.value = err.localizedMessage ?: "Não foi possível salvar o palete pelo código de barras."
-                        onNeedsReview(merged.toDraftMovimentacao(tipo, matchedProduto))
+                        if (err is com.example.data.repository.DuplicatePalletException) {
+                            _scanError.value = err.localizedMessage ?: DUPLICATE_PALLET_MESSAGE
+                        } else {
+                            _actionError.value = friendlyActionError(
+                                err,
+                                "Confira os dados abaixo antes de salvar.",
+                            )
+                            onNeedsReview(merged.toDraftMovimentacao(tipo, matchedProduto))
+                        }
                     }
                 } else {
                     onNeedsReview(merged.toDraftMovimentacao(tipo, matchedProduto))
@@ -1151,6 +1198,7 @@ class TurnoLogViewModel(
                         produtoId = item.produtoId,
                         palletDetails = item.palletDetails,
                         ownerUserId = resolvedOwner,
+                        preventDuplicatePallet = true,
                     )
                     val newId = result.getOrElse { err ->
                         _actionError.value = err.localizedMessage
@@ -1218,11 +1266,12 @@ class TurnoLogViewModel(
                     produtoId = produtoId,
                     palletDetails = palletDetails,
                     ownerUserId = resolvedOwner,
+                    preventDuplicatePallet = checkDuplicatePallet,
                 )
                 result.onSuccess {
                     onSuccess()
                 }.onFailure { err ->
-                    _actionError.value = err.localizedMessage ?: "Não foi possível salvar o lançamento."
+                    _actionError.value = friendlyActionError(err, "Não foi possível salvar o lançamento.")
                 }
             } finally {
                 _isSubmitting.value = false
@@ -1876,6 +1925,35 @@ class TurnoLogViewModel(
                 )
             }
         }
+    }
+
+    private fun friendlyActionError(err: Throwable, fallback: String): String {
+        if (err is com.example.data.repository.DuplicatePalletException) {
+            return err.localizedMessage ?: DUPLICATE_PALLET_MESSAGE
+        }
+        val unwrapped = unwrapFirestoreError(err)
+        if (unwrapped is FirebaseFirestoreException) {
+            return when (unwrapped.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Sem permissão para concluir esta ação."
+                FirebaseFirestoreException.Code.UNAVAILABLE,
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                    "Conexão instável no momento. Os dados locais continuam salvos."
+                else -> fallback
+            }
+        }
+        if (unwrapped is java.util.concurrent.TimeoutException) {
+            return "A conexão demorou para responder, mas seus dados locais foram preservados."
+        }
+        val rawMsg = err.localizedMessage?.trim().orEmpty()
+        if (rawMsg.isBlank() ||
+            rawMsg.contains("users/", ignoreCase = true) ||
+            rawMsg.contains("Timeout", ignoreCase = true) ||
+            rawMsg.contains("Exception", ignoreCase = true)
+        ) {
+            return fallback
+        }
+        return rawMsg
     }
 
     private fun unwrapFirestoreError(error: Throwable): Throwable {

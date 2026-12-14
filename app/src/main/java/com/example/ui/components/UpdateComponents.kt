@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -67,9 +68,63 @@ sealed interface ApkInstallLaunchResult {
     data class Error(val message: String) : ApkInstallLaunchResult
 }
 
+/**
+ * Verifica se o APK baixado está assinado com o mesmo certificado do app instalado.
+ * Isso evita a instalação de APKs maliciosos ou de outras origens no lugar do app oficial.
+ */
+@Suppress("DEPRECATION")
+fun verificaAssinaturaApk(context: Context, apkFile: File): Boolean {
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val installed = context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            val installedSigners = installed.signingInfo?.apkContentsSigners
+                ?: return@runCatching false
+
+            val archive = context.packageManager.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            val apkSigners = archive?.signingInfo?.apkContentsSigners
+                ?: return@runCatching false
+
+            apkSigners.any { apkCert ->
+                installedSigners.any { installedCert ->
+                    java.util.Arrays.equals(apkCert.toByteArray(), installedCert.toByteArray())
+                }
+            }
+        } else {
+            val installed = context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.GET_SIGNATURES
+            )
+            val installedSigners = installed.signatures ?: return@runCatching false
+
+            val archive = context.packageManager.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.GET_SIGNATURES
+            )
+            val apkSigners = archive?.signatures ?: return@runCatching false
+
+            apkSigners.any { apkCert ->
+                installedSigners.any { installedCert ->
+                    java.util.Arrays.equals(apkCert.toByteArray(), installedCert.toByteArray())
+                }
+            }
+        }
+    }.getOrDefault(false)
+}
+
 fun instalarApkLocal(context: Context, apkFile: File): ApkInstallLaunchResult {
     if (!apkFile.exists() || apkFile.length() <= 0L) {
         return ApkInstallLaunchResult.Error("Arquivo de atualização não encontrado.")
+    }
+    if (!verificaAssinaturaApk(context, apkFile)) {
+        return ApkInstallLaunchResult.Error(
+            "O arquivo de atualização não está assinado com o certificado do app instalado. Instalação bloqueada por segurança."
+        )
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
         return ApkInstallLaunchResult.NeedsUnknownSourcesPermission

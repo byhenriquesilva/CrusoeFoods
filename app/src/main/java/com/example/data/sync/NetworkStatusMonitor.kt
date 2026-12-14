@@ -12,19 +12,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 fun isDeviceOnline(context: Context): Boolean {
     return runCatching {
         val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return true
+            ?: return false
         val activeNetwork = cm.activeNetwork ?: return false
         val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    }.getOrDefault(true)
+    }.getOrDefault(false)
 }
 
 fun observeNetworkOnline(context: Context): Flow<Boolean> = callbackFlow {
     val appContext = context.applicationContext
     val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     if (cm == null) {
-        trySend(true)
+        trySend(false)
         close()
         return@callbackFlow
     }

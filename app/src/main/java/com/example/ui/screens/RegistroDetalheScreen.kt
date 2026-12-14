@@ -84,6 +84,7 @@ import com.example.data.model.RegistroDiarioResumo
 import com.example.data.model.SkuAgrupado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.correspondeBuscaTexto
+import com.example.data.model.encontrarMovimentacaoDuplicadaParaLancamento
 import com.example.data.model.normalizarTextoBusca
 import com.example.ui.components.ContinuousScanReviewDialog
 import com.example.ui.components.EditarRegistroBottomSheet
@@ -143,6 +144,7 @@ fun RegistroDetalheScreen(
     var searchQuery by rememberSaveable(registroId) { mutableStateOf("") }
     var showFormSheet by remember { mutableStateOf(false) }
     var scannedDraftParaRevisar by remember { mutableStateOf<Movimentacao?>(null) }
+    var scannedSalvoParaConfirmar by remember { mutableStateOf<Movimentacao?>(null) }
     var showScannerDialog by rememberSaveable(registroId) { mutableStateOf(false) }
     var continuousModeEnabled by rememberSaveable(registroId) { mutableStateOf(false) }
     var showContinuousReviewDialog by rememberSaveable(registroId) { mutableStateOf(false) }
@@ -172,6 +174,7 @@ fun RegistroDetalheScreen(
         actionError,
         showFormSheet,
         scannedDraftParaRevisar,
+        scannedSalvoParaConfirmar,
         movimentacaoParaVisualizar,
         movimentacaoParaEditar,
         showEditarRegistroSheet,
@@ -182,6 +185,7 @@ fun RegistroDetalheScreen(
         if (err != null &&
             !showFormSheet &&
             scannedDraftParaRevisar == null &&
+            scannedSalvoParaConfirmar == null &&
             movimentacaoParaVisualizar == null &&
             movimentacaoParaEditar == null &&
             !showEditarRegistroSheet &&
@@ -610,17 +614,14 @@ fun RegistroDetalheScreen(
                                                 ownerUserId = activeOwnerUid,
                                                 movimentacoesExistentes = movsDoDia,
                                                 liveBarcode = liveBarcode,
-                                                onAutoSaved = { skuSalvo, qtdSalva ->
-                                                    showScannerDialog = false
-                                                    scope.launch {
-                                                        snackbarHostState.showSnackbar(
-                                                            "Palete SKU $skuSalvo salvo (${formatCount(qtdSalva)} un)."
-                                                        )
-                                                    }
-                                                },
+                                                onAutoSaved = { _, _ -> },
                                                 onNeedsReview = { draft ->
                                                     showScannerDialog = false
                                                     scannedDraftParaRevisar = draft
+                                                },
+                                                onAutoSavedMovimentacao = { savedMov ->
+                                                    showScannerDialog = false
+                                                    scannedSalvoParaConfirmar = savedMov
                                                 },
                                             )
                                         }
@@ -652,17 +653,14 @@ fun RegistroDetalheScreen(
                                                 ownerUserId = activeOwnerUid,
                                                 movimentacoesExistentes = movsDoDia,
                                                 forceReviewOnly = false,
-                                                onAutoSaved = { skuSalvo, qtdSalva ->
-                                                    showScannerDialog = false
-                                                    scope.launch {
-                                                        snackbarHostState.showSnackbar(
-                                                            "Palete SKU $skuSalvo salvo via SSCC (${formatCount(qtdSalva)} un)."
-                                                        )
-                                                    }
-                                                },
+                                                onAutoSaved = { _, _ -> },
                                                 onNeedsReview = { draft ->
                                                     showScannerDialog = false
                                                     scannedDraftParaRevisar = draft
+                                                },
+                                                onAutoSavedMovimentacao = { savedMov ->
+                                                    showScannerDialog = false
+                                                    scannedSalvoParaConfirmar = savedMov
                                                 },
                                             )
                                         }
@@ -744,6 +742,17 @@ fun RegistroDetalheScreen(
                                 )
                             }
 
+                            if (scannedSalvoParaConfirmar != null) {
+                                MovimentacaoDetalheDialog(
+                                    movimentacao = scannedSalvoParaConfirmar!!,
+                                    isNewlySavedConfirmation = true,
+                                    onDismiss = {
+                                        viewModel.clearActionError()
+                                        scannedSalvoParaConfirmar = null
+                                    },
+                                )
+                            }
+
                             if (movimentacaoParaVisualizar != null) {
                                 MovimentacaoDetalheDialog(
                                     movimentacao = movimentacaoParaVisualizar!!,
@@ -752,12 +761,35 @@ fun RegistroDetalheScreen(
                             }
 
                             if (showFormSheet || movimentacaoParaEditar != null || scannedDraftParaRevisar != null) {
+                                val isDraftAlreadySaved = remember(
+                                    scannedDraftParaRevisar,
+                                    movimentacaoParaEditar,
+                                    data.saidas,
+                                    data.retornos,
+                                    selectedTab,
+                                ) {
+                                    val draft = scannedDraftParaRevisar
+                                    if (movimentacaoParaEditar != null || draft == null) {
+                                        false
+                                    } else {
+                                        encontrarMovimentacaoDuplicadaParaLancamento(
+                                            existentes = data.saidas + data.retornos,
+                                            tipo = selectedTab,
+                                            descricao = draft.descricao,
+                                            lote = draft.lote,
+                                            numeroOrdem = draft.numeroOrdem,
+                                            sscc = draft.sscc,
+                                            codigoBarras = draft.codigoBarras,
+                                        ) != null
+                                    }
+                                }
                                 MovimentacaoFormSheet(
                                     tipo = selectedTab,
                                     catalogoProdutos = catalogoProdutos,
                                     lotesExistentes = lotesExistentes,
                                     movimentacaoParaEditar = movimentacaoParaEditar,
                                     scannedDraft = scannedDraftParaRevisar,
+                                    isAlreadySaved = isDraftAlreadySaved,
                                     isSubmitting = isSubmitting,
                                     serverError = actionError,
                                     onDismiss = {

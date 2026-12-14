@@ -19,8 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +66,7 @@ fun MovimentacaoFormSheet(
     lotesExistentes: List<String>,
     movimentacaoParaEditar: Movimentacao? = null,
     scannedDraft: Movimentacao? = null,
+    isAlreadySaved: Boolean = false,
     isSubmitting: Boolean,
     serverError: String?,
     onDismiss: () -> Unit,
@@ -88,8 +91,10 @@ fun MovimentacaoFormSheet(
             lotesExistentes = lotesExistentes,
             movimentacaoParaEditar = movimentacaoParaEditar,
             scannedDraft = scannedDraft,
+            isAlreadySaved = isAlreadySaved,
             isSubmitting = isSubmitting,
             serverError = serverError,
+            onDismiss = onDismiss,
             onSubmit = onSubmit,
         )
     }
@@ -103,8 +108,10 @@ fun MovimentacaoFormBody(
     lotesExistentes: List<String>,
     movimentacaoParaEditar: Movimentacao? = null,
     scannedDraft: Movimentacao? = null,
+    isAlreadySaved: Boolean = false,
     isSubmitting: Boolean,
     serverError: String?,
+    onDismiss: () -> Unit = {},
     onSubmit: (
         sku: String,
         descricao: String,
@@ -345,13 +352,14 @@ fun MovimentacaoFormBody(
             OutlinedTextField(
                 value = numeroOrdem,
                 onValueChange = { value ->
-                    numeroOrdem = value.take(TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH)
+                    numeroOrdem = value.filter { it.isDigit() }.take(TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH)
                     validationError = null
                 },
                 label = { Text("Nº DE ORDEM (OPCIONAL)") },
                 placeholder = { Text("Opcional — ex.: 18") },
                 supportingText = { Text("${numeroOrdem.length}/${TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH}") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("input_numero_ordem"),
@@ -508,95 +516,176 @@ fun MovimentacaoFormBody(
                 }
             }
 
-            val displayError = validationError ?: serverError
-            if (displayError != null) {
+            val displayError = if (isAlreadySaved) null else (validationError ?: serverError)
+            if (isAlreadySaved) {
                 Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Este palete já está salvo neste registro.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            } else if (displayError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = displayError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            } else if (scannedDraft != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = displayError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(10.dp),
-                    )
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Confira ou complete os campos em branco antes de salvar.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // 6. BOTÃO SALVAR LANÇAMENTO
-            Button(
-                onClick = {
-                    val trimmedSku = sku.trim()
-                    val trimmedDesc = descricao.trim()
-                    val trimmedLote = lote.trim()
-                    val qtd = quantidadeText.toLongOrNull()
-                    val paletes = movimentacaoParaEditar?.numeroPaletes
-                        ?.coerceIn(TurnoLogLimits.MIN_PALETES, TurnoLogLimits.MAX_PALETES)
-                        ?.takeIf { it > 0L } ?: 1L
-                    val palletDetails = PalletDetails(
-                        materiaPrima = materiaPrima,
-                        numeroPrensa = numeroPrensa,
-                        numeroOrdem = numeroOrdem,
-                        dataFabricacao = dataFabricacao,
-                        horaCriacao = horaCriacao,
-                        paleteMp = paleteMp,
-                        sscc = sscc,
-                        codigoBarras = codigoBarras,
-                    ).normalized()
-
-                    when {
-                        trimmedSku.isBlank() -> validationError = "Informe o SKU do material."
-                        trimmedSku.length > TurnoLogLimits.MAX_SKU_LENGTH ->
-                            validationError = "O SKU deve ter no máximo ${TurnoLogLimits.MAX_SKU_LENGTH} caracteres."
-                        trimmedDesc.isBlank() -> validationError = "Informe a descrição do material."
-                        trimmedDesc.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH ->
-                            validationError = "A descrição deve ter no máximo ${TurnoLogLimits.MAX_DESCRICAO_LENGTH} caracteres."
-                        trimmedLote.length > TurnoLogLimits.MAX_LOTE_LENGTH ->
-                            validationError = "O lote deve ter no máximo ${TurnoLogLimits.MAX_LOTE_LENGTH} caracteres."
-                        qtd == null || qtd < TurnoLogLimits.MIN_QUANTIDADE ->
-                            validationError = "A quantidade deve ser maior que zero."
-                        qtd > TurnoLogLimits.MAX_QUANTIDADE ->
-                            validationError = "A quantidade máxima permitida é 10.000.000."
-                        numeroOrdem.trim().length > TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH ->
-                            validationError = "O Nº de ordem deve ter no máximo ${TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH} caracteres."
-                        else -> onSubmit(
-                            trimmedSku,
-                            trimmedDesc,
-                            trimmedLote,
-                            qtd,
-                            paletes,
-                            selectedProdutoId,
-                            palletDetails,
-                        )
-                    }
-                },
-                enabled = !isSubmitting,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White,
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("salvar_movimentacao_button"),
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text("SALVANDO...")
-                } else {
+            // 6. BOTÃO OK (JÁ SALVO) OU SALVAR LANÇAMENTO
+            if (isAlreadySaved) {
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("ok_movimentacao_button"),
+                ) {
                     Text(
-                        text = "SALVAR LANÇAMENTO",
+                        text = "OK",
                         style = MaterialTheme.typography.labelLarge,
                     )
+                }
+            } else {
+                Button(
+                    onClick = {
+                        val trimmedSku = sku.trim()
+                        val trimmedDesc = descricao.trim()
+                        val trimmedLote = lote.trim()
+                        val qtd = quantidadeText.toLongOrNull()
+                        val paletes = movimentacaoParaEditar?.numeroPaletes
+                            ?.coerceIn(TurnoLogLimits.MIN_PALETES, TurnoLogLimits.MAX_PALETES)
+                            ?.takeIf { it > 0L } ?: 1L
+                        val palletDetails = PalletDetails(
+                            materiaPrima = materiaPrima,
+                            numeroPrensa = numeroPrensa,
+                            numeroOrdem = numeroOrdem,
+                            dataFabricacao = dataFabricacao,
+                            horaCriacao = horaCriacao,
+                            paleteMp = paleteMp,
+                            sscc = sscc,
+                            codigoBarras = codigoBarras,
+                        ).normalized()
+
+                        when {
+                            trimmedSku.isBlank() -> validationError = "Informe o SKU do material."
+                            trimmedSku.length > TurnoLogLimits.MAX_SKU_LENGTH ->
+                                validationError = "O SKU deve ter no máximo ${TurnoLogLimits.MAX_SKU_LENGTH} caracteres."
+                            trimmedDesc.isBlank() -> validationError = "Informe a descrição do material."
+                            trimmedDesc.length > TurnoLogLimits.MAX_DESCRICAO_LENGTH ->
+                                validationError = "A descrição deve ter no máximo ${TurnoLogLimits.MAX_DESCRICAO_LENGTH} caracteres."
+                            trimmedLote.length > TurnoLogLimits.MAX_LOTE_LENGTH ->
+                                validationError = "O lote deve ter no máximo ${TurnoLogLimits.MAX_LOTE_LENGTH} caracteres."
+                            qtd == null || qtd < TurnoLogLimits.MIN_QUANTIDADE ->
+                                validationError = "A quantidade deve ser maior que zero."
+                            qtd > TurnoLogLimits.MAX_QUANTIDADE ->
+                                validationError = "A quantidade máxima permitida é 10.000.000."
+                            numeroOrdem.trim().length > TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH ->
+                                validationError = "O Nº de ordem deve ter no máximo ${TurnoLogLimits.MAX_NUMERO_ORDEM_LENGTH} caracteres."
+                            else -> onSubmit(
+                                trimmedSku,
+                                trimmedDesc,
+                                trimmedLote,
+                                qtd,
+                                paletes,
+                                selectedProdutoId,
+                                palletDetails,
+                            )
+                        }
+                    },
+                    enabled = !isSubmitting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("salvar_movimentacao_button"),
+                ) {
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("SALVANDO...")
+                    } else {
+                        Text(
+                            text = "SALVAR LANÇAMENTO",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
         }
