@@ -18,11 +18,7 @@
 </a>
 
 <p>
-  <sub>
-    <a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.2.1/CrusoeFoods.apk">📥 Download direto: <strong>CrusoeFoods.apk (v1.2.1)</strong></a>
-    &nbsp;•&nbsp;
-    <a href="https://github.com/byhenriquesilva/CrusoeFoods/releases">📋 Ver todas as versões</a>
-  </sub>
+
 </p>
 
 <br/>
