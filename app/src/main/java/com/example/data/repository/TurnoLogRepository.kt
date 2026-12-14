@@ -16,8 +16,18 @@ import com.example.data.model.SetorCadastrado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
+import com.example.data.model.buildDefaultSetorDocumentId
+import com.example.data.model.buildMovimentacaoReadableBaseId
 import com.example.data.model.buildPalletUniqueDocumentId
+import com.example.data.model.buildProdutoBaseDocumentId
+import com.example.data.model.buildRegistroBaseDocumentId
+import com.example.data.model.buildSetorBaseDocumentId
+import com.example.data.model.isReadableMovimentacaoDocumentId
+import com.example.data.model.isReadableProdutoDocumentId
+import com.example.data.model.isReadableRegistroDocumentId
+import com.example.data.model.isReadableSetorDocumentId
 import com.example.data.model.isValidIsoDate
+import com.example.data.model.resolveNextUniqueDocId
 import com.example.data.sync.isDeviceOnline
 import com.example.data.update.AtualizacaoConfig
 import com.example.data.update.parseGitHubRepoSlug
@@ -26,6 +36,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -34,6 +45,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -54,10 +66,11 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.Normalizer
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val SERVER_ACK_TIMEOUT_MS = 2500L
+private const val SERVER_PREF_TIMEOUT_MS = 8000L
 private const val SYNC_WAIT_TIMEOUT_MS = 8000L
 
 data class BackupRestoreSummary(
@@ -65,6 +78,13 @@ data class BackupRestoreSummary(
     val movimentacoesRestauradas: Int,
     val produtosRestaurados: Int,
     val setoresRestaurados: Int,
+)
+
+data class ReadableIdsMigrationSummary(
+    val setoresMigrados: Int = 0,
+    val produtosMigrados: Int = 0,
+    val registrosMigrados: Int = 0,
+    val movimentacoesMigradas: Int = 0,
 )
 
 class DuplicatePalletException(
@@ -85,12 +105,37 @@ class TurnoLogRepository(
     )
 
     private val _pendingSyncPathsByScope = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    private val nextPendingScopeSeq = AtomicInteger(0)
+    private val reservedIdsLock = Any()
+    private val reservedDocIdsByCollectionPath = mutableMapOf<String, MutableSet<String>>()
 
     val pendingSyncCount: Flow<Int> = _pendingSyncPathsByScope
         .map { scopes ->
             scopes.values.asSequence().flatten().distinct().count()
         }
         .distinctUntilChanged()
+
+    private suspend fun resolveUniqueReadableDocId(
+        collectionRef: CollectionReference,
+        baseId: String,
+        knownExistingIds: Set<String>? = null,
+    ): String {
+        val existing = knownExistingIds ?: runCatching {
+            getQuerySnapshotOfflineSafe(collectionRef).documents.map { it.id }.toSet()
+        }.getOrDefault(emptySet())
+
+        return synchronized(reservedIdsLock) {
+            val reserved = reservedDocIdsByCollectionPath.getOrPut(collectionRef.path) { mutableSetOf() }
+            reserved.addAll(existing)
+            resolveNextUniqueDocId(baseId, reserved)
+        }
+    }
+
+    private fun releaseReservedDocId(collectionPath: String, docId: String) {
+        synchronized(reservedIdsLock) {
+            reservedDocIdsByCollectionPath[collectionPath]?.remove(docId)
+        }
+    }
 
     private fun updatePendingPaths(scopeKey: String, snapshot: QuerySnapshot) {
         val pendingPaths = snapshot.documents
@@ -186,6 +231,65 @@ class TurnoLogRepository(
         }
     }
 
+    private suspend fun getQuerySnapshotServerPreferred(query: Query): QuerySnapshot {
+        if (!isOnlineProvider()) {
+            return query.get(Source.CACHE).await()
+        }
+        return try {
+            withTimeoutOrNull(SERVER_PREF_TIMEOUT_MS) {
+                query.get(Source.DEFAULT).await()
+            } ?: query.get(Source.CACHE).await()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                e.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+            ) {
+                query.get(Source.CACHE).await()
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun getDocumentServerPreferred(docRef: DocumentReference): DocumentSnapshot {
+        if (!isOnlineProvider()) {
+            return docRef.get(Source.CACHE).await()
+        }
+        return try {
+            withTimeoutOrNull(SERVER_PREF_TIMEOUT_MS) {
+                docRef.get(Source.DEFAULT).await()
+            } ?: docRef.get(Source.CACHE).await()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                e.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+            ) {
+                docRef.get(Source.CACHE).await()
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun commitWriteOnlineConfirmed(
+        task: Task<Void>,
+        opType: OperationType,
+        path: String,
+    ) {
+        try {
+            val completed = withTimeoutOrNull(SERVER_PREF_TIMEOUT_MS) {
+                task.await()
+                true
+            } ?: false
+            if (!completed) {
+                throw TimeoutException("Tempo esgotado aguardando confirmação do servidor para $path.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, opType, path, auth)
+            throw e
+        }
+    }
+
     suspend fun sincronizarPendencias(): Result<Unit> = try {
         db.enableNetwork().await()
         withTimeoutOrNull(SYNC_WAIT_TIMEOUT_MS) {
@@ -251,10 +355,11 @@ class TurnoLogRepository(
             db.collection("users").document(userId).collection("registros_diarios")
         }
         val pathLabel = if (includeAllAccounts) "registros_diarios(collectionGroup)" else "users/$userId/registros_diarios"
+        val scopeSeq = nextPendingScopeSeq.incrementAndGet()
         val scopeKey = if (includeAllAccounts) {
-            "registros_all_$userId"
+            "registros_all_${userId}#$scopeSeq"
         } else {
-            "registros_$userId"
+            "registros_${userId}#$scopeSeq"
         }
         emitAll(
             query.snapshots(MetadataChanges.INCLUDE)
@@ -346,7 +451,7 @@ class TurnoLogRepository(
         val collectionRef = db.collection("users").document(userId)
             .collection("registros_diarios").document(registroId)
             .collection("movimentacoes")
-        val scopeKey = "movs_${userId}_${registroId}"
+        val scopeKey = "movs_${userId}_${registroId}#${nextPendingScopeSeq.incrementAndGet()}"
         emitAll(
             collectionRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
@@ -375,7 +480,7 @@ class TurnoLogRepository(
     @Suppress("UNUSED_PARAMETER")
     fun observeProdutos(userId: String): Flow<List<ProdutoCatalogo>> = flow {
         val collectionRef = db.collection("produtos")
-        val scopeKey = "produtos_global"
+        val scopeKey = "produtos_global#${nextPendingScopeSeq.incrementAndGet()}"
         emitAll(
             collectionRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
@@ -420,7 +525,7 @@ class TurnoLogRepository(
     @Suppress("UNUSED_PARAMETER")
     fun observeSetores(userId: String): Flow<List<SetorCadastrado>> = flow {
         val collectionRef = db.collection("setores")
-        val scopeKey = "setores_global"
+        val scopeKey = "setores_global#${nextPendingScopeSeq.incrementAndGet()}"
         emitAll(
             collectionRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
@@ -471,8 +576,17 @@ class TurnoLogRepository(
             )
         }
         val (autorNome, autorEmail) = resolveCurrentUserAuthor()
-        val docRef = db.collection("users").document(uid)
-            .collection("registros_diarios").document()
+        val registrosCol = db.collection("users").document(uid)
+            .collection("registros_diarios")
+        val readableRegId = resolveUniqueReadableDocId(
+            collectionRef = registrosCol,
+            baseId = buildRegistroBaseDocumentId(
+                setor = trimmedSetor,
+                turno = trimmedTurno,
+                dataReferencia = trimmedData,
+            ),
+        )
+        val docRef = registrosCol.document(readableRegId)
         val payload = mapOf(
             "userId" to uid,
             "dataReferencia" to trimmedData,
@@ -636,6 +750,7 @@ class TurnoLogRepository(
                 }
             }
             clearPendingScopesWithPrefix("movs_${targetUid}_${registroId}")
+            releaseReservedDocId(regRef.parent.path, registroId)
 
             Result.success(DeletedRegistroSnapshot(registro = registro, movimentacoes = movimentacoes))
         } catch (e: CancellationException) {
@@ -760,7 +875,15 @@ class TurnoLogRepository(
         val docRef = if (deterministicId != null) {
             movsColRef.document(deterministicId)
         } else {
-            movsColRef.document()
+            val readableMovId = resolveUniqueReadableDocId(
+                collectionRef = movsColRef,
+                baseId = buildMovimentacaoReadableBaseId(
+                    tipo = tipo,
+                    sku = trimmedSku,
+                    lote = trimmedLote,
+                ),
+            )
+            movsColRef.document(readableMovId)
         }
 
         val payload = mutableMapOf<String, Any>(
@@ -979,6 +1102,7 @@ class TurnoLogRepository(
             .collection("movimentacoes").document(movimentacaoId)
         return try {
             commitWriteOfflineSafe(docRef.delete(), OperationType.DELETE, docRef.path)
+            releaseReservedDocId(docRef.parent.path, movimentacaoId)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1002,12 +1126,17 @@ class TurnoLogRepository(
         val collectionRef = db.collection("produtos")
         val (autorNome, autorEmail) = resolveCurrentUserAuthor()
         return try {
-            val existing = getQuerySnapshotOfflineSafe(collectionRef)
-                .toObjects(ProdutoCatalogo::class.java)
+            val existingSnap = getQuerySnapshotOfflineSafe(collectionRef)
+            val existing = existingSnap.toObjects(ProdutoCatalogo::class.java)
             if (existing.any { it.sku.trim().equals(trimmedSku, ignoreCase = true) }) {
                 return Result.failure(IllegalArgumentException("Já existe um produto cadastrado com o SKU $trimmedSku."))
             }
-            val docRef = collectionRef.document()
+            val readableProdId = resolveUniqueReadableDocId(
+                collectionRef = collectionRef,
+                baseId = buildProdutoBaseDocumentId(trimmedSku, trimmedNome),
+                knownExistingIds = existingSnap.documents.map { it.id }.toSet(),
+            )
+            val docRef = collectionRef.document(readableProdId)
             val payload = mapOf(
                 "userId" to uid,
                 "sku" to trimmedSku,
@@ -1086,6 +1215,7 @@ class TurnoLogRepository(
         val docRef = db.collection("produtos").document(produtoId)
         return try {
             commitWriteOfflineSafe(docRef.delete(), OperationType.DELETE, docRef.path)
+            releaseReservedDocId(docRef.parent.path, produtoId)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1112,6 +1242,7 @@ class TurnoLogRepository(
             val existingSkus = globalSnap.toObjects(ProdutoCatalogo::class.java)
                 .map { it.sku.trim().uppercase() }
                 .toMutableSet()
+            val existingGlobalIds = globalSnap.documents.map { it.id }.toMutableSet()
             val currentUser = auth.currentUser
             var migrated = 0
             for (legacyDoc in legacySnap.documents) {
@@ -1122,11 +1253,11 @@ class TurnoLogRepository(
                 val sku = prod?.sku?.trim().orEmpty()
                 val nomeItem = prod?.nomeItem?.trim().orEmpty()
                 if (sku.isNotBlank() && nomeItem.isNotBlank() && existingSkus.add(sku.uppercase())) {
-                    val targetRef = if (!getDocumentOfflineSafe(globalCol.document(legacyDoc.id)).exists()) {
-                        globalCol.document(legacyDoc.id)
-                    } else {
-                        globalCol.document()
-                    }
+                    val targetId = resolveNextUniqueDocId(
+                        baseId = buildProdutoBaseDocumentId(sku, nomeItem),
+                        existingOrReservedIds = existingGlobalIds,
+                    )
+                    val targetRef = globalCol.document(targetId)
                     val nomeAutor = prod?.criadoPorNome?.trim().orEmpty()
                         .ifBlank { currentUser?.displayName?.trim().orEmpty() }
                         .take(120)
@@ -1186,19 +1317,55 @@ class TurnoLogRepository(
         }
         val collectionRef = db.collection("setores")
         return try {
-            val existing = getQuerySnapshotOfflineSafe(collectionRef)
-                .toObjects(SetorCadastrado::class.java)
+            val existingSnap = getQuerySnapshotServerPreferred(collectionRef)
+            val existing = existingSnap.toObjects(SetorCadastrado::class.java)
             if (existing.any { it.nome.trim().equals(trimmedNome, ignoreCase = true) }) {
                 return Result.failure(IllegalArgumentException("Já existe um setor cadastrado com o nome \"$trimmedNome\"."))
             }
-            val docRef = collectionRef.document()
+            val knownIds = existingSnap.documents.map { it.id }.toMutableSet()
             val payload = mapOf(
                 "userId" to uid,
                 "nome" to trimmedNome,
                 "criadoEm" to FieldValue.serverTimestamp(),
                 "atualizadoEm" to FieldValue.serverTimestamp(),
             )
-            commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            var candidateId = resolveUniqueReadableDocId(
+                collectionRef = collectionRef,
+                baseId = buildSetorBaseDocumentId(trimmedNome),
+                knownExistingIds = knownIds,
+            )
+            var docRef = collectionRef.document(candidateId)
+            try {
+                commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && isOnlineProvider()) {
+                    val serverSnap = runCatching { collectionRef.get(Source.SERVER).await() }.getOrNull()
+                    if (serverSnap != null) {
+                        val serverSetores = serverSnap.toObjects(SetorCadastrado::class.java)
+                        if (serverSetores.any { it.nome.trim().equals(trimmedNome, ignoreCase = true) }) {
+                            return Result.failure(
+                                IllegalArgumentException("Já existe um setor cadastrado com o nome \"$trimmedNome\".")
+                            )
+                        }
+                        val serverIds = serverSnap.documents.map { it.id }.toMutableSet()
+                        if (candidateId in serverIds) {
+                            candidateId = resolveUniqueReadableDocId(
+                                collectionRef = collectionRef,
+                                baseId = buildSetorBaseDocumentId(trimmedNome),
+                                knownExistingIds = serverIds,
+                            )
+                            docRef = collectionRef.document(candidateId)
+                            commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+                        } else {
+                            throw e
+                        }
+                    } else {
+                        throw e
+                    }
+                } else {
+                    throw e
+                }
+            }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -1265,6 +1432,7 @@ class TurnoLogRepository(
         val docRef = db.collection("setores").document(setorId)
         return try {
             commitWriteOfflineSafe(docRef.delete(), OperationType.DELETE, docRef.path)
+            releaseReservedDocId(docRef.parent.path, setorId)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1284,11 +1452,12 @@ class TurnoLogRepository(
         val globalCol = db.collection("setores")
         val seedDocRef = db.collection("configuracoes").document("setores_seed")
         return try {
-            val legacySnap = getQuerySnapshotOfflineSafe(legacyCol)
-            val globalSnap = getQuerySnapshotOfflineSafe(globalCol)
+            val legacySnap = getQuerySnapshotServerPreferred(legacyCol)
+            val globalSnap = getQuerySnapshotServerPreferred(globalCol)
             val existingNames = globalSnap.toObjects(SetorCadastrado::class.java)
                 .map { it.nome.trim().lowercase() }
                 .toMutableSet()
+            val existingGlobalSetorIds = globalSnap.documents.map { it.id }.toMutableSet()
             var migrated = 0
 
             for (legacyDoc in legacySnap.documents) {
@@ -1300,11 +1469,11 @@ class TurnoLogRepository(
                 if (nome.length in TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH..TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH &&
                     existingNames.add(nome.lowercase())
                 ) {
-                    val targetRef = if (!getDocumentOfflineSafe(globalCol.document(legacyDoc.id)).exists()) {
-                        globalCol.document(legacyDoc.id)
-                    } else {
-                        globalCol.document()
-                    }
+                    val targetId = resolveNextUniqueDocId(
+                        baseId = buildSetorBaseDocumentId(nome),
+                        existingOrReservedIds = existingGlobalSetorIds,
+                    )
+                    val targetRef = globalCol.document(targetId)
                     val criadoEmValue: Any = if (legacyDoc.metadata.hasPendingWrites() || setor?.criadoEm == null) {
                         FieldValue.serverTimestamp()
                     } else {
@@ -1331,26 +1500,36 @@ class TurnoLogRepository(
                 )
             }
 
-            val seedSnap = getDocumentOfflineSafe(seedDocRef)
+            val seedSnap = getDocumentServerPreferred(seedDocRef)
             if (!seedSnap.exists()) {
                 for (padrao in TurnoLogDefaults.setoresPadrao) {
                     if (existingNames.add(padrao.trim().lowercase())) {
-                        val docId = buildDefaultSetorDocId(padrao)
+                        val docId = buildDefaultSetorDocumentId(padrao)
                         val targetRef = globalCol.document(docId)
-                        if (!getDocumentOfflineSafe(targetRef).exists()) {
-                            commitWriteOfflineSafe(
-                                targetRef.set(
-                                    mapOf(
-                                        "userId" to uid,
-                                        "nome" to padrao,
-                                        "criadoEm" to FieldValue.serverTimestamp(),
-                                        "atualizadoEm" to FieldValue.serverTimestamp(),
-                                    )
-                                ),
-                                OperationType.CREATE,
-                                targetRef.path,
-                            )
-                            migrated++
+                        if (!getDocumentServerPreferred(targetRef).exists()) {
+                            try {
+                                commitWriteOfflineSafe(
+                                    targetRef.set(
+                                        mapOf(
+                                            "userId" to uid,
+                                            "nome" to padrao,
+                                            "criadoEm" to FieldValue.serverTimestamp(),
+                                            "atualizadoEm" to FieldValue.serverTimestamp(),
+                                        )
+                                    ),
+                                    OperationType.CREATE,
+                                    targetRef.path,
+                                )
+                                migrated++
+                            } catch (e: FirebaseFirestoreException) {
+                                // Se outro usuário criou este mesmo setor padrão em paralelo, ignora com segurança.
+                                val existsOnServer = runCatching {
+                                    targetRef.get(Source.SERVER).await().exists()
+                                }.getOrDefault(false)
+                                if (!existsOnServer) {
+                                    throw e
+                                }
+                            }
                         }
                     }
                 }
@@ -1373,6 +1552,443 @@ class TurnoLogRepository(
             handleFirestoreError(e, OperationType.WRITE, globalCol.path, auth)
             Result.failure(e)
         }
+    }
+
+    suspend fun migrarIdsLegiveisNoFirebase(): Result<ReadableIdsMigrationSummary> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!isOnlineProvider()) {
+            return Result.failure(IllegalStateException("Aguardando conexão online para migrar identificadores."))
+        }
+
+        var setoresMigrados = 0
+        var produtosMigrados = 0
+        var registrosMigrados = 0
+        var movimentacoesMigradas = 0
+
+        return try {
+            // 1) Setores globais (/setores)
+            val setoresCol = db.collection("setores")
+            val setoresSnap = getQuerySnapshotServerPreferred(setoresCol)
+            val usedSetorIds = setoresSnap.documents.map { it.id }.toMutableSet()
+            val readableSetorNames = setoresSnap.documents
+                .filter { isReadableSetorDocumentId(it.id) }
+                .mapNotNull { it.getString("nome")?.trim()?.lowercase() }
+                .toMutableSet()
+
+            for (doc in setoresSnap.documents) {
+                if (isReadableSetorDocumentId(doc.id)) continue
+                val setor = doc.toObject(
+                    SetorCadastrado::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                ) ?: continue
+                val nome = setor.nome.trim().take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                if (nome.length < TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) continue
+                val normalizedNome = nome.lowercase()
+
+                if (readableSetorNames.add(normalizedNome)) {
+                    val isPadrao = TurnoLogDefaults.setoresPadrao.any { it.trim().equals(nome, ignoreCase = true) }
+                    val baseId = if (isPadrao) buildDefaultSetorDocumentId(nome) else buildSetorBaseDocumentId(nome)
+                    val newSetorId = resolveNextUniqueDocId(baseId, usedSetorIds)
+                    val newSetorRef = setoresCol.document(newSetorId)
+                    if (!getDocumentServerPreferred(newSetorRef).exists()) {
+                        val criadoEmValue: Any = if (doc.metadata.hasPendingWrites() || setor.criadoEm == null) {
+                            FieldValue.serverTimestamp()
+                        } else {
+                            setor.criadoEm
+                        }
+                        val atualizadoEmValue: Any = if (doc.metadata.hasPendingWrites() || setor.atualizadoEm == null) {
+                            FieldValue.serverTimestamp()
+                        } else {
+                            setor.atualizadoEm
+                        }
+                        commitWriteOnlineConfirmed(
+                            newSetorRef.set(
+                                mapOf(
+                                    "userId" to uid,
+                                    "nome" to nome,
+                                    "criadoEm" to criadoEmValue,
+                                    "atualizadoEm" to atualizadoEmValue,
+                                )
+                            ),
+                            OperationType.CREATE,
+                            newSetorRef.path,
+                        )
+                    }
+                    setoresMigrados++
+                }
+                commitWriteOnlineConfirmed(doc.reference.delete(), OperationType.DELETE, doc.reference.path)
+                releaseReservedDocId(setoresCol.path, doc.id)
+            }
+
+            // 2) Catálogo global de produtos (/produtos)
+            val produtosCol = db.collection("produtos")
+            val produtosSnap = getQuerySnapshotOfflineSafe(produtosCol)
+            val usedProdutoIds = produtosSnap.documents.map { it.id }.toMutableSet()
+            val readableProductIdBySku = mutableMapOf<String, String>()
+            val allActiveProductIds = mutableSetOf<String>()
+            val migratedProdIdMap = mutableMapOf<String, String>()
+
+            for (doc in produtosSnap.documents) {
+                if (isReadableProdutoDocumentId(doc.id)) {
+                    allActiveProductIds.add(doc.id)
+                    val skuKey = doc.getString("sku")?.trim()?.uppercase().orEmpty()
+                    if (skuKey.isNotBlank()) {
+                        readableProductIdBySku.putIfAbsent(skuKey, doc.id)
+                    }
+                }
+            }
+
+            for (doc in produtosSnap.documents) {
+                if (isReadableProdutoDocumentId(doc.id)) continue
+                val prod = doc.toObject(
+                    ProdutoCatalogo::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                ) ?: continue
+                val sku = prod.sku.trim().take(TurnoLogLimits.MAX_SKU_LENGTH)
+                val nomeItem = prod.nomeItem.trim().take(TurnoLogLimits.MAX_DESCRICAO_LENGTH)
+                if (sku.isBlank() || nomeItem.isBlank()) continue
+                val skuKey = sku.uppercase()
+
+                val existingReadableId = readableProductIdBySku[skuKey]
+                if (existingReadableId != null) {
+                    migratedProdIdMap[doc.id] = existingReadableId
+                } else {
+                    val newProdId = resolveNextUniqueDocId(
+                        baseId = buildProdutoBaseDocumentId(sku, nomeItem),
+                        existingOrReservedIds = usedProdutoIds,
+                    )
+                    val newProdRef = produtosCol.document(newProdId)
+                    if (!getDocumentOfflineSafe(newProdRef).exists()) {
+                        val criadoEmValue: Any = if (doc.metadata.hasPendingWrites() || prod.criadoEm == null) {
+                            FieldValue.serverTimestamp()
+                        } else {
+                            prod.criadoEm
+                        }
+                        val atualizadoEmValue: Any = if (doc.metadata.hasPendingWrites() || prod.atualizadoEm == null) {
+                            FieldValue.serverTimestamp()
+                        } else {
+                            prod.atualizadoEm
+                        }
+                        val payload = mutableMapOf<String, Any>(
+                            "userId" to uid,
+                            "sku" to sku,
+                            "nomeItem" to nomeItem,
+                            "criadoEm" to criadoEmValue,
+                            "atualizadoEm" to atualizadoEmValue,
+                        )
+                        if (prod.criadoPorNome.isNotBlank()) {
+                            payload["criadoPorNome"] = prod.criadoPorNome.trim().take(120)
+                        }
+                        if (prod.criadoPorEmail.isNotBlank()) {
+                            payload["criadoPorEmail"] = prod.criadoPorEmail.trim().take(160)
+                        }
+                        commitWriteOfflineSafe(newProdRef.set(payload), OperationType.CREATE, newProdRef.path)
+                    }
+                    readableProductIdBySku[skuKey] = newProdId
+                    allActiveProductIds.add(newProdId)
+                    migratedProdIdMap[doc.id] = newProdId
+                    produtosMigrados++
+                }
+                commitWriteOfflineSafe(doc.reference.delete(), OperationType.DELETE, doc.reference.path)
+                releaseReservedDocId(produtosCol.path, doc.id)
+            }
+
+            // 3) Registros diários e movimentações
+            val adminOrDev = isCurrentUserAdminOrDev()
+            val registrosQuery: Query = if (adminOrDev) {
+                db.collectionGroup("registros_diarios")
+            } else {
+                db.collection("users").document(uid).collection("registros_diarios")
+            }
+            val registrosSnap = try {
+                getQuerySnapshotOfflineSafe(registrosQuery)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                getQuerySnapshotOfflineSafe(
+                    db.collection("users").document(uid).collection("registros_diarios")
+                )
+            }
+
+            val usedRegIdsByOwner = mutableMapOf<String, MutableSet<String>>()
+            for (regDoc in registrosSnap.documents) {
+                val ownerUid = regDoc.reference.parent.parent?.id?.takeIf { it.isNotBlank() }
+                    ?: regDoc.getString("userId")?.takeIf { it.isNotBlank() }
+                    ?: uid
+                usedRegIdsByOwner.getOrPut(ownerUid) { mutableSetOf() }.add(regDoc.id)
+            }
+
+            for (regDoc in registrosSnap.documents) {
+                val reg = regDoc.toObject(
+                    RegistroDiario::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                ) ?: continue
+                val ownerUid = regDoc.reference.parent.parent?.id?.takeIf { it.isNotBlank() }
+                    ?: reg.userId.ifBlank { uid }
+                val trimmedData = reg.dataReferencia.trim()
+                val trimmedTurno = reg.turno.trim()
+                val trimmedSetor = reg.setor.trim()
+                if (!isValidIsoDate(trimmedData) ||
+                    trimmedTurno !in TurnoLogDefaults.turnos ||
+                    trimmedSetor.length !in TurnoLogLimits.MIN_REGISTRO_SETOR_LENGTH..TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH
+                ) {
+                    continue
+                }
+
+                val oldMovsCol = regDoc.reference.collection("movimentacoes")
+                val movsSnap = getQuerySnapshotOfflineSafe(oldMovsCol)
+
+                if (!isReadableRegistroDocumentId(regDoc.id)) {
+                    val ownerRegIds = usedRegIdsByOwner.getOrPut(ownerUid) { mutableSetOf() }
+                    val newRegId = resolveNextUniqueDocId(
+                        baseId = buildRegistroBaseDocumentId(trimmedSetor, trimmedTurno, trimmedData),
+                        existingOrReservedIds = ownerRegIds,
+                    )
+                    val newRegRef = db.collection("users").document(ownerUid)
+                        .collection("registros_diarios").document(newRegId)
+
+                    val criadoEmValue: Any = if (regDoc.metadata.hasPendingWrites() || reg.criadoEm == null) {
+                        FieldValue.serverTimestamp()
+                    } else {
+                        reg.criadoEm
+                    }
+                    val atualizadoEmValue: Any = if (regDoc.metadata.hasPendingWrites() || reg.atualizadoEm == null) {
+                        FieldValue.serverTimestamp()
+                    } else {
+                        reg.atualizadoEm
+                    }
+                    val regPayload = mutableMapOf<String, Any>(
+                        "userId" to ownerUid,
+                        "dataReferencia" to trimmedData,
+                        "turno" to trimmedTurno,
+                        "setor" to trimmedSetor,
+                        "criadoEm" to criadoEmValue,
+                        "atualizadoEm" to atualizadoEmValue,
+                    )
+                    if (reg.criadoPorNome.isNotBlank()) {
+                        regPayload["criadoPorNome"] = reg.criadoPorNome.trim().take(120)
+                    }
+                    if (reg.criadoPorEmail.isNotBlank()) {
+                        regPayload["criadoPorEmail"] = reg.criadoPorEmail.trim().take(160)
+                    }
+
+                    // Cria o registro pai primeiro (exigido pelas regras ao gravar movimentações)
+                    commitWriteOfflineSafe(newRegRef.set(regPayload), OperationType.CREATE, newRegRef.path)
+
+                    val usedNewMovIds = mutableSetOf<String>()
+                    val newMovWrites = mutableListOf<Pair<DocumentReference, Map<String, Any>>>()
+                    val oldMovDocsToDelete = mutableListOf<DocumentReference>()
+                    var skippedInvalidMov = false
+
+                    for (movDoc in movsSnap.documents) {
+                        val mov = movDoc.toObject(
+                            Movimentacao::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                        if (mov == null ||
+                            (mov.tipo != TipoMovimentacao.SAIDA.code && mov.tipo != TipoMovimentacao.RETORNO.code) ||
+                            validateMovimentacaoFields(
+                                mov.sku.trim(),
+                                mov.descricao.trim(),
+                                mov.lote.trim(),
+                                mov.quantidade,
+                                mov.numeroPaletes,
+                            ) != null
+                        ) {
+                            skippedInvalidMov = true
+                            continue
+                        }
+
+                        val newMovId = chooseReadableMovimentacaoId(
+                            oldId = movDoc.id,
+                            mov = mov,
+                            usedMovIds = usedNewMovIds,
+                        )
+                        val resolvedProdId = resolveMigratedProdutoId(
+                            currentProdId = mov.produtoId,
+                            sku = mov.sku,
+                            migratedProdIdMap = migratedProdIdMap,
+                            readableProductIdBySku = readableProductIdBySku,
+                            allActiveProductIds = allActiveProductIds,
+                        )
+                        val movPayload = buildMigratedMovimentacaoPayload(
+                            ownerUid = ownerUid,
+                            registroDiarioId = newRegId,
+                            mov = mov,
+                            resolvedProdutoId = resolvedProdId,
+                            hasPendingWrites = movDoc.metadata.hasPendingWrites(),
+                        )
+                        newMovWrites.add(newRegRef.collection("movimentacoes").document(newMovId) to movPayload)
+                        oldMovDocsToDelete.add(movDoc.reference)
+                    }
+
+                    for (chunk in newMovWrites.chunked(400)) {
+                        val batch = db.batch()
+                        chunk.forEach { (ref, payload) -> batch.set(ref, payload) }
+                        commitWriteOfflineSafe(batch.commit(), OperationType.CREATE, newRegRef.path)
+                        movimentacoesMigradas += chunk.size
+                    }
+
+                    for (chunk in oldMovDocsToDelete.chunked(400)) {
+                        val batch = db.batch()
+                        chunk.forEach { ref -> batch.delete(ref) }
+                        commitWriteOfflineSafe(batch.commit(), OperationType.DELETE, regDoc.reference.path)
+                    }
+
+                    if (!skippedInvalidMov) {
+                        commitWriteOfflineSafe(regDoc.reference.delete(), OperationType.DELETE, regDoc.reference.path)
+                        releaseReservedDocId(regDoc.reference.parent.path, regDoc.id)
+                    }
+                    registrosMigrados++
+                } else {
+                    val usedMovIds = movsSnap.documents.map { it.id }.toMutableSet()
+                    for (movDoc in movsSnap.documents) {
+                        val mov = movDoc.toObject(
+                            Movimentacao::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        ) ?: continue
+                        val resolvedProdId = resolveMigratedProdutoId(
+                            currentProdId = mov.produtoId,
+                            sku = mov.sku,
+                            migratedProdIdMap = migratedProdIdMap,
+                            readableProductIdBySku = readableProductIdBySku,
+                            allActiveProductIds = allActiveProductIds,
+                        )
+
+                        if (!isReadableMovimentacaoDocumentId(movDoc.id)) {
+                            if ((mov.tipo != TipoMovimentacao.SAIDA.code && mov.tipo != TipoMovimentacao.RETORNO.code) ||
+                                validateMovimentacaoFields(
+                                    mov.sku.trim(),
+                                    mov.descricao.trim(),
+                                    mov.lote.trim(),
+                                    mov.quantidade,
+                                    mov.numeroPaletes,
+                                ) != null
+                            ) {
+                                continue
+                            }
+                            val newMovId = chooseReadableMovimentacaoId(
+                                oldId = movDoc.id,
+                                mov = mov,
+                                usedMovIds = usedMovIds,
+                            )
+                            val newMovRef = oldMovsCol.document(newMovId)
+                            val movPayload = buildMigratedMovimentacaoPayload(
+                                ownerUid = ownerUid,
+                                registroDiarioId = regDoc.id,
+                                mov = mov,
+                                resolvedProdutoId = resolvedProdId,
+                                hasPendingWrites = movDoc.metadata.hasPendingWrites(),
+                            )
+                            commitWriteOfflineSafe(newMovRef.set(movPayload), OperationType.CREATE, newMovRef.path)
+                            commitWriteOfflineSafe(movDoc.reference.delete(), OperationType.DELETE, movDoc.reference.path)
+                            releaseReservedDocId(oldMovsCol.path, movDoc.id)
+                            movimentacoesMigradas++
+                        } else if (resolvedProdId.isNotBlank() && resolvedProdId != mov.produtoId) {
+                            commitWriteOfflineSafe(
+                                movDoc.reference.set(mapOf("produtoId" to resolvedProdId), SetOptions.merge()),
+                                OperationType.UPDATE,
+                                movDoc.reference.path,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Result.success(
+                ReadableIdsMigrationSummary(
+                    setoresMigrados = setoresMigrados,
+                    produtosMigrados = produtosMigrados,
+                    registrosMigrados = registrosMigrados,
+                    movimentacoesMigradas = movimentacoesMigradas,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/registros_diarios", auth)
+            Result.failure(e)
+        }
+    }
+
+    private fun chooseReadableMovimentacaoId(
+        oldId: String,
+        mov: Movimentacao,
+        usedMovIds: MutableSet<String>,
+    ): String {
+        if (isReadableMovimentacaoDocumentId(oldId) && usedMovIds.add(oldId)) {
+            return oldId
+        }
+        val tipo = TipoMovimentacao.fromCode(mov.tipo)
+        if (oldId.startsWith("pal_sscc_") || oldId.startsWith("pal_key_")) {
+            val deterministic = buildPalletUniqueDocumentId(
+                tipo = tipo,
+                descricao = mov.descricao.trim(),
+                lote = mov.lote.trim(),
+                palletDetails = mov.palletDetails.normalized(),
+            )?.takeIf(::isSafeDocId)
+            if (deterministic != null && usedMovIds.add(deterministic)) {
+                return deterministic
+            }
+        }
+        return resolveNextUniqueDocId(
+            baseId = buildMovimentacaoReadableBaseId(
+                tipo = tipo,
+                sku = mov.sku.trim(),
+                lote = mov.lote.trim(),
+            ),
+            existingOrReservedIds = usedMovIds,
+        )
+    }
+
+    private fun resolveMigratedProdutoId(
+        currentProdId: String,
+        sku: String,
+        migratedProdIdMap: Map<String, String>,
+        readableProductIdBySku: Map<String, String>,
+        allActiveProductIds: Set<String>,
+    ): String {
+        val trimmed = currentProdId.trim().take(TurnoLogLimits.MAX_PRODUTO_ID_LENGTH)
+        if (trimmed.isNotBlank()) {
+            migratedProdIdMap[trimmed]?.let { return it }
+            if (trimmed in allActiveProductIds) return trimmed
+        }
+        val skuKey = sku.trim().uppercase()
+        return readableProductIdBySku[skuKey] ?: trimmed
+    }
+
+    private fun buildMigratedMovimentacaoPayload(
+        ownerUid: String,
+        registroDiarioId: String,
+        mov: Movimentacao,
+        resolvedProdutoId: String,
+        hasPendingWrites: Boolean,
+    ): MutableMap<String, Any> {
+        val lancadoEmValue: Any = if (hasPendingWrites || mov.lancadoEm == null) {
+            FieldValue.serverTimestamp()
+        } else {
+            mov.lancadoEm
+        }
+        val payload = mutableMapOf<String, Any>(
+            "userId" to ownerUid,
+            "registroDiarioId" to registroDiarioId,
+            "tipo" to mov.tipo,
+            "sku" to mov.sku.trim().take(TurnoLogLimits.MAX_SKU_LENGTH),
+            "descricao" to mov.descricao.trim().take(TurnoLogLimits.MAX_DESCRICAO_LENGTH),
+            "lote" to mov.lote.trim().take(TurnoLogLimits.MAX_LOTE_LENGTH),
+            "quantidade" to mov.quantidade,
+            "numeroPaletes" to mov.numeroPaletes,
+            "lancadoEm" to lancadoEmValue,
+        )
+        if (resolvedProdutoId.isNotBlank()) {
+            payload["produtoId"] = resolvedProdutoId.take(TurnoLogLimits.MAX_PRODUTO_ID_LENGTH)
+        }
+        putPalletDetailsIfPresent(payload, mov.palletDetails)
+        return payload
     }
 
     suspend fun registrarContaConectada(): Result<Unit> {
@@ -1727,9 +2343,11 @@ class TurnoLogRepository(
 
             val globalProdutosCol = db.collection("produtos")
             val currentUser = auth.currentUser
-            val existingProds = getQuerySnapshotOfflineSafe(globalProdutosCol)
-                .toObjects(ProdutoCatalogo::class.java)
+            val existingProdsSnap = getQuerySnapshotOfflineSafe(globalProdutosCol)
+            val existingProds = existingProdsSnap.toObjects(ProdutoCatalogo::class.java)
             val existingSkus = existingProds.map { it.sku.trim().uppercase() }.toMutableSet()
+            val usedBackupProdIds = existingProdsSnap.documents.map { it.id }.toMutableSet()
+            val importedProdIdMap = mutableMapOf<String, String>()
 
             val produtosArray = root.optJSONArray("produtos") ?: JSONArray()
             for (i in 0 until produtosArray.length()) {
@@ -1745,12 +2363,16 @@ class TurnoLogRepository(
                     continue
                 }
                 try {
-                    val docId = obj.optString("id").takeIf { isSafeDocId(it) }
-                    val ref = if (docId != null) {
-                        globalProdutosCol.document(docId)
+                    val rawOldId = obj.optString("id").takeIf { isSafeDocId(it) }
+                    val targetId = if (rawOldId != null && isReadableProdutoDocumentId(rawOldId) && usedBackupProdIds.add(rawOldId)) {
+                        rawOldId
                     } else {
-                        globalProdutosCol.document()
+                        resolveNextUniqueDocId(
+                            baseId = buildProdutoBaseDocumentId(sku, nomeItem),
+                            existingOrReservedIds = usedBackupProdIds,
+                        )
                     }
+                    val ref = globalProdutosCol.document(targetId)
                     if (!getDocumentOfflineSafe(ref).exists()) {
                         val nomeAutor = obj.optString("criadoPorNome").trim()
                             .ifBlank { currentUser?.displayName?.trim().orEmpty() }
@@ -1774,6 +2396,9 @@ class TurnoLogRepository(
                             ref.path,
                         )
                         existingSkus.add(sku.uppercase())
+                        if (rawOldId != null) {
+                            importedProdIdMap[rawOldId] = ref.id
+                        }
                         prodCount++
                     }
                 } catch (e: CancellationException) {
@@ -1784,9 +2409,10 @@ class TurnoLogRepository(
             }
 
             val globalSetoresCol = db.collection("setores")
-            val existingSetores = getQuerySnapshotOfflineSafe(globalSetoresCol)
-                .toObjects(SetorCadastrado::class.java)
+            val existingSetoresSnap = getQuerySnapshotOfflineSafe(globalSetoresCol)
+            val existingSetores = existingSetoresSnap.toObjects(SetorCadastrado::class.java)
             val existingSetorNames = existingSetores.map { it.nome.trim().lowercase() }.toMutableSet()
+            val usedBackupSetorIds = existingSetoresSnap.documents.map { it.id }.toMutableSet()
 
             val setoresArray = root.optJSONArray("setores") ?: JSONArray()
             for (i in 0 until setoresArray.length()) {
@@ -1798,12 +2424,19 @@ class TurnoLogRepository(
                     continue
                 }
                 try {
-                    val docId = obj.optString("id").takeIf { isSafeDocId(it) }
-                    val setorRef = if (docId != null && !getDocumentOfflineSafe(globalSetoresCol.document(docId)).exists()) {
-                        globalSetoresCol.document(docId)
+                    val rawOldSetorId = obj.optString("id").takeIf { isSafeDocId(it) }
+                    val targetSetorId = if (rawOldSetorId != null &&
+                        isReadableSetorDocumentId(rawOldSetorId) &&
+                        usedBackupSetorIds.add(rawOldSetorId)
+                    ) {
+                        rawOldSetorId
                     } else {
-                        globalSetoresCol.document()
+                        resolveNextUniqueDocId(
+                            baseId = buildSetorBaseDocumentId(nome),
+                            existingOrReservedIds = usedBackupSetorIds,
+                        )
                     }
+                    val setorRef = globalSetoresCol.document(targetSetorId)
                     commitWriteOfflineSafe(
                         setorRef.set(
                             mapOf(
@@ -1825,6 +2458,8 @@ class TurnoLogRepository(
                 }
             }
 
+            val registrosCol = userRef.collection("registros_diarios")
+            val existingRegIds = getQuerySnapshotOfflineSafe(registrosCol).documents.map { it.id }.toMutableSet()
             val registrosArray = root.optJSONArray("registros_diarios")
                 ?: root.optJSONArray("registros")
                 ?: JSONArray()
@@ -1839,12 +2474,19 @@ class TurnoLogRepository(
                 ) {
                     continue
                 }
-                val regId = regObj.optString("id").takeIf { isSafeDocId(it) }
-                val regRef = if (regId != null) {
-                    userRef.collection("registros_diarios").document(regId)
+                val rawOldRegId = regObj.optString("id").takeIf { isSafeDocId(it) }
+                val targetRegId = if (rawOldRegId != null &&
+                    isReadableRegistroDocumentId(rawOldRegId) &&
+                    existingRegIds.add(rawOldRegId)
+                ) {
+                    rawOldRegId
                 } else {
-                    userRef.collection("registros_diarios").document()
+                    resolveNextUniqueDocId(
+                        baseId = buildRegistroBaseDocumentId(setor, turno, dataRef),
+                        existingOrReservedIds = existingRegIds,
+                    )
                 }
+                val regRef = registrosCol.document(targetRegId)
                 val parentReady = try {
                     if (!getDocumentOfflineSafe(regRef).exists()) {
                         commitWriteOfflineSafe(
@@ -1871,6 +2513,8 @@ class TurnoLogRepository(
                 }
                 if (!parentReady) continue
 
+                val movsCol = regRef.collection("movimentacoes")
+                val existingMovIds = getQuerySnapshotOfflineSafe(movsCol).documents.map { it.id }.toMutableSet()
                 val movsArray = regObj.optJSONArray("movimentacoes") ?: JSONArray()
                 for (j in 0 until movsArray.length()) {
                     val movObj = movsArray.optJSONObject(j) ?: continue
@@ -1888,12 +2532,23 @@ class TurnoLogRepository(
                     }
 
                     try {
-                        val movId = movObj.optString("id").takeIf { isSafeDocId(it) }
-                        val movRef = if (movId != null) {
-                            regRef.collection("movimentacoes").document(movId)
+                        val rawOldMovId = movObj.optString("id").takeIf { isSafeDocId(it) }
+                        val targetMovId = if (rawOldMovId != null &&
+                            isReadableMovimentacaoDocumentId(rawOldMovId) &&
+                            existingMovIds.add(rawOldMovId)
+                        ) {
+                            rawOldMovId
                         } else {
-                            regRef.collection("movimentacoes").document()
+                            resolveNextUniqueDocId(
+                                baseId = buildMovimentacaoReadableBaseId(
+                                    tipo = TipoMovimentacao.fromCode(rawTipo),
+                                    sku = sku,
+                                    lote = lote,
+                                ),
+                                existingOrReservedIds = existingMovIds,
+                            )
                         }
+                        val movRef = movsCol.document(targetMovId)
                         if (!getDocumentOfflineSafe(movRef).exists()) {
                             val payload = mutableMapOf<String, Any>(
                                 "userId" to uid,
@@ -1906,7 +2561,8 @@ class TurnoLogRepository(
                                 "numeroPaletes" to numeroPaletes,
                                 "lancadoEm" to FieldValue.serverTimestamp(),
                             )
-                            val prodId = movObj.optString("produtoId").trim()
+                            val rawProdId = movObj.optString("produtoId").trim()
+                            val prodId = importedProdIdMap[rawProdId] ?: rawProdId
                             if (prodId.isNotBlank() && prodId.length <= TurnoLogLimits.MAX_PRODUTO_ID_LENGTH) {
                                 payload["produtoId"] = prodId
                             }
@@ -1993,13 +2649,6 @@ class TurnoLogRepository(
         if (normalized.paleteMp.isNotBlank()) payload["paleteMp"] = normalized.paleteMp
         if (normalized.sscc.isNotBlank()) payload["sscc"] = normalized.sscc
         if (normalized.codigoBarras.isNotBlank()) payload["codigoBarras"] = normalized.codigoBarras
-    }
-
-    private fun buildDefaultSetorDocId(nome: String): String {
-        val noDiacritics = Normalizer.normalize(nome.trim().lowercase(), Normalizer.Form.NFD)
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-        val slug = noDiacritics.replace(Regex("[^a-z0-9]+"), "_").trim('_')
-        return "padrao_${slug.ifBlank { "setor" }}"
     }
 
     private fun isSafeDocId(id: String): Boolean =

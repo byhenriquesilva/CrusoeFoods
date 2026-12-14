@@ -278,8 +278,11 @@ fun buildPalletUniqueDocumentId(
         val rawKey = "${tipo.code}|$normDesc|$normLote|$normOrdem"
         val digest = java.security.MessageDigest.getInstance("SHA-256")
             .digest(rawKey.toByteArray(Charsets.UTF_8))
-        val hex = digest.take(16).joinToString("") { "%02x".format(it) }
-        return "pal_key_${tipo.code}_$hex"
+        val hex = digest.take(8).joinToString("") { "%02x".format(it) }
+        val descSlug = sanitizeDocIdSlug(normDesc, maxLength = 24, fallback = "item")
+        val loteSlug = sanitizeDocIdSlug(normLote, maxLength = 18, fallback = "lote")
+        val ordemSlug = sanitizeDocIdSlug(normOrdem, maxLength = 12, fallback = "ord")
+        return "pal_key_${tipo.code}_${descSlug}_${loteSlug}_ord-${ordemSlug}_$hex"
     }
 
     return null

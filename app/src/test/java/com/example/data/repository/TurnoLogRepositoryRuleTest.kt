@@ -7,13 +7,20 @@ import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.agruparMovimentacoesPorSkuELote
+import com.example.data.model.buildProdutoBaseDocumentId
+import com.example.data.model.buildRegistroBaseDocumentId
 import com.example.data.model.filtrarSugestoesProdutos
+import com.example.data.model.isReadableMovimentacaoDocumentId
+import com.example.data.model.isReadableProdutoDocumentId
+import com.example.data.model.isReadableRegistroDocumentId
+import com.example.data.model.isReadableSetorDocumentId
 import com.example.data.scanner.PalletSheetAnalyzer
 import com.example.data.scanner.ScannedPalletData
 import com.example.data.update.GitHubReleaseFetcher
 import com.example.data.update.GitHubReleaseInfo
 import com.example.data.update.UpdateDownloadState
 import com.example.ui.viewmodel.TurnoLogViewModel
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
@@ -390,7 +397,8 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
         }
         assertEquals(1, migratedCount)
 
-        val globalSnap = firestore.collection("produtos").document("legacy_$skuLegado").get(Source.SERVER).await()
+        val expectedGlobalId = buildProdutoBaseDocumentId(skuLegado, "Produto Legado Migrado")
+        val globalSnap = firestore.collection("produtos").document(expectedGlobalId).get(Source.SERVER).await()
         assertTrue(globalSnap.exists())
         assertEquals("Produto Legado Migrado", globalSnap.getString("nomeItem"))
         assertEquals(ALICE_EMAIL, globalSnap.getString("criadoPorEmail"))
@@ -922,8 +930,9 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
         assertEquals(1, summary.registrosRestaurados)
         assertEquals(1, summary.movimentacoesRestauradas)
 
+        val expectedRegId = buildRegistroBaseDocumentId(setorValido, "2º Turno", "2026-11-26")
         val regValido = withTimeout(DEFAULT_TIMEOUT_MS) {
-            repo.getRegistroDiario("reg_valido_bkp", ownerUserId = uid).getOrThrow()
+            repo.getRegistroDiario(expectedRegId, ownerUserId = uid).getOrThrow()
         }
         assertNotNull(regValido)
         val regInvalido = withTimeout(DEFAULT_TIMEOUT_MS) {
@@ -1470,6 +1479,69 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
     }
 
     @Test
+    fun setoresViewModel_permiteCadastrarSetorMesmoAntesDoSeedERecarregaAposErro() = runBlocking {
+        val uid = signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+
+        // Garante idempotência de configuracoes/setores_seed mesmo em gravação repetida
+        val seedRef = firestore.collection("configuracoes").document("setores_seed")
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            seedRef.set(
+                mapOf(
+                    "initialized" to true,
+                    "atualizadoEm" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                )
+            ).await()
+            seedRef.set(
+                mapOf(
+                    "initialized" to true,
+                    "atualizadoEm" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+        // Remove todos os setores existentes para simular lista vazia sem setores salvos
+        val atuais = withTimeout(FLOW_TIMEOUT_MS) {
+            repo.observeSetores(uid).first()
+        }
+        for (s in atuais) {
+            withTimeout(DEFAULT_TIMEOUT_MS) {
+                repo.excluirSetor(s.id).getOrThrow()
+            }
+        }
+
+        val vm = TurnoLogViewModel(
+            repository = repo,
+            currentUserId = uid,
+            currentUserEmail = ALICE_EMAIL,
+        )
+        val collectorJob = launch(Dispatchers.IO) { vm.setoresCustomizados.collect {} }
+        try {
+            val emptyDeadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+            while (vm.setoresCustomizados.value.isNotEmpty() && System.currentTimeMillis() < emptyDeadline) {
+                kotlinx.coroutines.delay(25)
+            }
+
+            // Mesmo quando o nome coincide com um padrão ("Cozinha"), se não está em setoresCustomizados deve permitir cadastrar
+            var added = false
+            vm.cadastrarSetor("Cozinha") { added = true }
+            val addDeadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_MS
+            while (!added && vm.actionError.value == null && System.currentTimeMillis() < addDeadline) {
+                kotlinx.coroutines.delay(25)
+            }
+            assertEquals(null, vm.actionError.value)
+            assertTrue("Expected cadastrarSetor(\"Cozinha\") to succeed when setoresCustomizados is empty", added)
+
+            val listWithCozinha = withTimeout(FLOW_TIMEOUT_MS) {
+                vm.setoresCustomizados.first { list -> list.any { it.nome == "Cozinha" } }
+            }
+            assertTrue(listWithCozinha.any { it.nome == "Cozinha" })
+        } finally {
+            collectorJob.cancel()
+        }
+    }
+
+    @Test
     fun adicionarMovimentacao_preventDuplicatePallet_bloqueiaDuplicadoComTransacaoEPermiteRetorno() = runBlocking {
         val uid = signInTestUser(ALICE_EMAIL)
         val repo = TurnoLogRepository(firestore, auth)
@@ -1549,6 +1621,199 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
             ).getOrThrow()
         }
         assertEquals(saidaId, relancadoId)
+    }
+
+    @Test
+    fun idsLegiveis_criacaoNovosDocumentosGeraIdsComPadraoESufixoEmColisao() = runBlocking {
+        signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+        val suffix = UUID.randomUUID().toString().take(6).lowercase()
+
+        val setorId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.cadastrarSetor("Cozinha Especial $suffix").getOrThrow()
+        }
+        assertEquals("setor_cozinha-especial-$suffix", setorId)
+
+        val sku = "2600-$suffix"
+        val prodId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.cadastrarProduto(sku, "CP RO-170 AT Sólido Óleo").getOrThrow()
+        }
+        assertEquals("sku_2600-${suffix}_cp-ro-170-at-solido-oleo", prodId)
+
+        val regId1 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.criarRegistroDiario("2026-12-30", "1º Turno", "Cozinha $suffix").getOrThrow()
+        }
+        val regId2 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.criarRegistroDiario("2026-12-30", "1º Turno", "Cozinha $suffix").getOrThrow()
+        }
+        assertEquals("cozinha-${suffix}_1-turno_2026-12-30", regId1)
+        assertEquals("cozinha-${suffix}_1-turno_2026-12-30_2", regId2)
+
+        val movManual1 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.adicionarMovimentacao(
+                registroDiarioId = regId1,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = sku,
+                descricao = "CP RO-170 AT Sólido Óleo",
+                lote = "LO6-272",
+                quantidade = 1200L,
+                numeroPaletes = 1L,
+                produtoId = prodId,
+            ).getOrThrow()
+        }
+        val movManual2 = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.adicionarMovimentacao(
+                registroDiarioId = regId1,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = sku,
+                descricao = "CP RO-170 AT Sólido Óleo",
+                lote = "LO6-272",
+                quantidade = 800L,
+                numeroPaletes = 1L,
+                produtoId = prodId,
+            ).getOrThrow()
+        }
+        assertEquals("saida_sku-2600-${suffix}_lo6-272", movManual1)
+        assertEquals("saida_sku-2600-${suffix}_lo6-272_2", movManual2)
+    }
+
+    @Test
+    fun migrarIdsLegiveisNoFirebase_migraDadosLegadosMantendoMovimentacoesEReferencias() = runBlocking {
+        val uid = signInTestUser(ALICE_EMAIL)
+        val repo = TurnoLogRepository(firestore, auth)
+        val tsAntigo = Timestamp(1_760_000_000L, 0)
+        val suffix = UUID.randomUUID().toString().take(6).lowercase()
+        val oldSetorId = "legacySetorRandomId_$suffix"
+        val oldProdId = "legacyProdRandomId_$suffix"
+        val oldRegId = "legacyRegRandomId_$suffix"
+        val oldMovId = "legacyMovRandomId_$suffix"
+        val expectedSetorId = "setor_camara-fria-$suffix"
+        val expectedProdId = "sku_2600099-${suffix}_sardinha-oleo-125g"
+        val expectedRegId = "cozinha-${suffix}_1-turno_2026-12-29"
+
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            firestore.collection("setores").document(oldSetorId)
+                .set(
+                    mapOf(
+                        "userId" to uid,
+                        "nome" to "Camara Fria $suffix",
+                        "criadoEm" to tsAntigo,
+                        "atualizadoEm" to tsAntigo,
+                    )
+                )
+                .await()
+
+            firestore.collection("produtos").document(oldProdId)
+                .set(
+                    mapOf(
+                        "userId" to uid,
+                        "sku" to "2600099-$suffix",
+                        "nomeItem" to "Sardinha Oleo 125G",
+                        "criadoPorNome" to "Alice",
+                        "criadoPorEmail" to ALICE_EMAIL,
+                        "criadoEm" to tsAntigo,
+                        "atualizadoEm" to tsAntigo,
+                    )
+                )
+                .await()
+
+            val regRef = firestore.collection("users").document(uid)
+                .collection("registros_diarios").document(oldRegId)
+            regRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "dataReferencia" to "2026-12-29",
+                    "turno" to "1º Turno",
+                    "setor" to "Cozinha $suffix",
+                    "criadoPorNome" to "Alice",
+                    "criadoPorEmail" to ALICE_EMAIL,
+                    "criadoEm" to tsAntigo,
+                    "atualizadoEm" to tsAntigo,
+                )
+            ).await()
+
+            regRef.collection("movimentacoes").document(oldMovId)
+                .set(
+                    mapOf(
+                        "userId" to uid,
+                        "registroDiarioId" to oldRegId,
+                        "tipo" to TipoMovimentacao.SAIDA.code,
+                        "sku" to "2600099-$suffix",
+                        "descricao" to "Sardinha Oleo 125G",
+                        "lote" to "LS6-100",
+                        "quantidade" to 1500L,
+                        "numeroPaletes" to 2L,
+                        "produtoId" to oldProdId,
+                        "lancadoEm" to tsAntigo,
+                    )
+                )
+                .await()
+
+            regRef.collection("movimentacoes").document("pal_key_SAIDA_0123456789abcdef0123456789abcdef")
+                .set(
+                    mapOf(
+                        "userId" to uid,
+                        "registroDiarioId" to oldRegId,
+                        "tipo" to TipoMovimentacao.SAIDA.code,
+                        "sku" to "2600099-$suffix",
+                        "descricao" to "Sardinha Oleo 125G",
+                        "lote" to "LS6-101",
+                        "quantidade" to 2500L,
+                        "numeroPaletes" to 1L,
+                        "produtoId" to oldProdId,
+                        "numeroOrdem" to "42",
+                        "lancadoEm" to tsAntigo,
+                    )
+                )
+                .await()
+        }
+
+        val summary = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.migrarIdsLegiveisNoFirebase().getOrThrow()
+        }
+        assertTrue(summary.setoresMigrados >= 1)
+        assertTrue(summary.produtosMigrados >= 1)
+        assertTrue(summary.registrosMigrados >= 1)
+        assertTrue(summary.movimentacoesMigradas >= 2)
+
+        // Documentos antigos foram removidos
+        assertTrue(!firestore.collection("setores").document(oldSetorId).get(Source.SERVER).await().exists())
+        assertTrue(!firestore.collection("produtos").document(oldProdId).get(Source.SERVER).await().exists())
+        assertTrue(
+            !firestore.collection("users").document(uid)
+                .collection("registros_diarios").document(oldRegId)
+                .get(Source.SERVER).await().exists()
+        )
+
+        // Novos documentos possuem IDs legíveis e preservaram os dados
+        val migratedSetorDoc = firestore.collection("setores").document(expectedSetorId).get(Source.SERVER).await()
+        assertTrue(migratedSetorDoc.exists())
+        assertTrue(isReadableSetorDocumentId(migratedSetorDoc.id))
+
+        val migratedProdDoc = firestore.collection("produtos").document(expectedProdId).get(Source.SERVER).await()
+        assertTrue(migratedProdDoc.exists())
+        assertTrue(isReadableProdutoDocumentId(migratedProdDoc.id))
+        assertEquals("Alice", migratedProdDoc.getString("criadoPorNome"))
+
+        val migratedRegDoc = firestore.collection("users").document(uid)
+            .collection("registros_diarios").document(expectedRegId).get(Source.SERVER).await()
+        assertTrue(migratedRegDoc.exists())
+        assertTrue(isReadableRegistroDocumentId(migratedRegDoc.id))
+        assertEquals("Alice", migratedRegDoc.getString("criadoPorNome"))
+
+        val movs = repo.getMovimentacoes(expectedRegId, ownerUserId = uid).getOrThrow()
+        assertEquals(2, movs.size)
+        assertTrue(movs.all { isReadableMovimentacaoDocumentId(it.id) })
+        assertTrue(movs.any { it.id == "saida_sku-2600099-${suffix}_ls6-100" })
+        assertTrue(movs.any { it.id.startsWith("pal_key_SAIDA_sardinha-oleo-125g_ls6-101_ord-42_") })
+        assertTrue(movs.all { it.produtoId == expectedProdId })
+        assertTrue(movs.all { it.registroDiarioId == expectedRegId })
+
+        // Idempotência: executar novamente não altera nada
+        val secondRun = withTimeout(DEFAULT_TIMEOUT_MS) {
+            repo.migrarIdsLegiveisNoFirebase().getOrThrow()
+        }
+        assertEquals(ReadableIdsMigrationSummary(), secondRun)
     }
 
     private companion object {

@@ -158,6 +158,7 @@ fun RegistrosListScreen(
     val filtroAtual by viewModel.filtroRegistros.collectAsStateWithLifecycle()
     val setoresDisponiveis by viewModel.todosSetoresDisponiveis.collectAsStateWithLifecycle()
     val setoresCustomizados by viewModel.setoresCustomizados.collectAsStateWithLifecycle()
+    val setoresLoadError by viewModel.setoresLoadError.collectAsStateWithLifecycle()
     val ultimoRegistroExcluido by viewModel.ultimoRegistroExcluido.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
@@ -545,6 +546,7 @@ fun RegistrosListScreen(
         GerenciarSetoresBottomSheet(
             setoresCustomizados = setoresCustomizados,
             actionError = actionError,
+            loadError = setoresLoadError,
             onDismiss = {
                 viewModel.clearActionError()
                 showSetoresSheet = false
@@ -557,6 +559,12 @@ fun RegistrosListScreen(
             },
             onExcluirSetor = { id ->
                 viewModel.excluirSetor(id)
+            },
+            onRetryLoad = {
+                viewModel.recarregarSetores()
+            },
+            onClearActionError = {
+                viewModel.clearActionError()
             },
         )
     }
@@ -726,6 +734,10 @@ fun RegistrosListScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Domain, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
+                                    viewModel.clearActionError()
+                                    if (setoresLoadError != null) {
+                                        viewModel.recarregarSetores()
+                                    }
                                     showSetoresSheet = true
                                 },
                             )
@@ -1676,6 +1688,9 @@ fun GerenciarSetoresBottomSheet(
     onAdicionarSetor: (String, () -> Unit) -> Unit,
     onEditarSetor: (String, String, () -> Unit) -> Unit = { _, _, _ -> },
     onExcluirSetor: (String) -> Unit,
+    loadError: String? = null,
+    onRetryLoad: () -> Unit = {},
+    onClearActionError: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -1689,6 +1704,9 @@ fun GerenciarSetoresBottomSheet(
             onAdicionarSetor = onAdicionarSetor,
             onEditarSetor = onEditarSetor,
             onExcluirSetor = onExcluirSetor,
+            loadError = loadError,
+            onRetryLoad = onRetryLoad,
+            onClearActionError = onClearActionError,
         )
     }
 }
@@ -1700,6 +1718,9 @@ fun GerenciarSetoresContent(
     onAdicionarSetor: (String, () -> Unit) -> Unit,
     onEditarSetor: (String, String, () -> Unit) -> Unit,
     onExcluirSetor: (String) -> Unit,
+    loadError: String? = null,
+    onRetryLoad: () -> Unit = {},
+    onClearActionError: () -> Unit = {},
 ) {
     var novoSetorNome by remember { mutableStateOf("") }
     var setorParaEditar by remember { mutableStateOf<SetorCadastrado?>(null) }
@@ -1805,6 +1826,9 @@ fun GerenciarSetoresContent(
                 value = novoSetorNome,
                 onValueChange = {
                     novoSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                    if (actionError != null) {
+                        onClearActionError()
+                    }
                 },
                 label = { Text("Novo setor") },
                 placeholder = { Text("Ex.: Paletização") },
@@ -1839,7 +1863,32 @@ fun GerenciarSetoresContent(
             )
         }
 
-        if (setores.isEmpty()) {
+        if (loadError != null && setores.isEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("setores_load_error_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = loadError,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    OutlinedButton(
+                        onClick = onRetryLoad,
+                        modifier = Modifier.testTag("recarregar_setores_button"),
+                    ) {
+                        Text("Tentar novamente")
+                    }
+                }
+            }
+        } else if (setores.isEmpty()) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(10.dp),

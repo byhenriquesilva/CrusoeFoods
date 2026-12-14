@@ -16,7 +16,12 @@ import com.example.data.model.agruparPorAno
 import com.example.data.model.agruparPorDia
 import com.example.data.model.agruparPorMes
 import com.example.data.model.agruparPorSemana
+import com.example.data.model.buildDefaultSetorDocumentId
+import com.example.data.model.buildMovimentacaoReadableBaseId
 import com.example.data.model.buildPalletUniqueDocumentId
+import com.example.data.model.buildProdutoBaseDocumentId
+import com.example.data.model.buildRegistroBaseDocumentId
+import com.example.data.model.buildSetorBaseDocumentId
 import com.example.data.model.calcularIsoWeek
 import com.example.data.model.construirResumoContasConectadas
 import com.example.data.model.correspondeBuscaTexto
@@ -26,10 +31,16 @@ import com.example.data.model.encontrarMovimentacaoDuplicadaPorChavePalete
 import com.example.data.model.encontrarPaleteConhecidoPorSscc
 import com.example.data.model.filtrarRegistrosComResumo
 import com.example.data.model.filtrarSugestoesProdutos
+import com.example.data.model.isReadableMovimentacaoDocumentId
+import com.example.data.model.isReadableProdutoDocumentId
+import com.example.data.model.isReadableRegistroDocumentId
+import com.example.data.model.isReadableSetorDocumentId
 import com.example.data.model.isValidIsoDate
 import com.example.data.model.normalizarTextoBusca
 import com.example.data.model.normalizeSscc
 import com.example.data.model.parseIsoDateParts
+import com.example.data.model.resolveNextUniqueDocId
+import com.example.data.model.sanitizeDocIdSlug
 import com.example.data.scanner.ContinuousScanItem
 import com.example.data.scanner.parseGs1Barcode
 import com.example.data.scanner.parsePalletSheetFromOcrText
@@ -1117,6 +1128,65 @@ class ExampleUnitTest {
             palletDetails = PalletDetails(),
         )
         assertEquals(null, idSemOrdem)
+    }
+
+    @Test
+    fun firestoreDocIds_geraIdsLegiveisPorTipoESanitizaAcentos() {
+        assertEquals(
+            "cozinha_1-turno_2026-12-13",
+            buildRegistroBaseDocumentId("Cozinha", "1º Turno", "2026-12-13"),
+        )
+        assertEquals(
+            "despaletizacao-area-2_2-turno_2026-12-14",
+            buildRegistroBaseDocumentId("Despaletização / Área 2", "2º Turno", "2026-12-14"),
+        )
+        assertEquals(
+            "sku_2600040_cp-ro-170-at-solido-oleo",
+            buildProdutoBaseDocumentId("2600040", "CP RO-170 AT Sólido Óleo"),
+        )
+        assertEquals(
+            "setor_expedicao-norte",
+            buildSetorBaseDocumentId("Expedição Norte"),
+        )
+        assertEquals(
+            "padrao_despaletizacao",
+            buildDefaultSetorDocumentId("Despaletização"),
+        )
+        assertEquals(
+            "saida_sku-2600040_lo6-272",
+            buildMovimentacaoReadableBaseId(TipoMovimentacao.SAIDA, "2600040", "LO6-272"),
+        )
+        assertEquals(
+            "retorno_sku-2600055_sem-lote",
+            buildMovimentacaoReadableBaseId(TipoMovimentacao.RETORNO, "2600055", ""),
+        )
+        assertEquals("item", sanitizeDocIdSlug("   @@@   "))
+    }
+
+    @Test
+    fun firestoreDocIds_resolveColisoesComSufixoNumericoEDetectaLegado() {
+        val used = mutableSetOf("cozinha_1-turno_2026-12-13")
+        val second = resolveNextUniqueDocId("cozinha_1-turno_2026-12-13", used)
+        val third = resolveNextUniqueDocId("cozinha_1-turno_2026-12-13", used)
+        assertEquals("cozinha_1-turno_2026-12-13_2", second)
+        assertEquals("cozinha_1-turno_2026-12-13_3", third)
+
+        assertTrue(isReadableRegistroDocumentId("cozinha_1-turno_2026-12-13"))
+        assertTrue(isReadableRegistroDocumentId("cozinha_1-turno_2026-12-13_2"))
+        assertTrue(!isReadableRegistroDocumentId("x9KzP2mQaL8vN1wR4tYb"))
+
+        assertTrue(isReadableProdutoDocumentId("sku_2600040_cp-ro-170"))
+        assertTrue(!isReadableProdutoDocumentId("AbCdEfGhIjKlMnOpQrSt"))
+
+        assertTrue(isReadableSetorDocumentId("setor_expedicao"))
+        assertTrue(isReadableSetorDocumentId("padrao_cozinha"))
+        assertTrue(!isReadableSetorDocumentId("ZxCvBnM1234567890"))
+
+        assertTrue(isReadableMovimentacaoDocumentId("saida_sku-2600040_lo6-272"))
+        assertTrue(isReadableMovimentacaoDocumentId("pal_sscc_SAIDA_378989431633758378"))
+        assertTrue(isReadableMovimentacaoDocumentId("pal_key_SAIDA_cp-ro-170_lo6-272_ord-18_0123456789abcdef"))
+        assertTrue(!isReadableMovimentacaoDocumentId("pal_key_SAIDA_0123456789abcdef0123456789abcdef"))
+        assertTrue(!isReadableMovimentacaoDocumentId("fG7hJ8kL9mN0pQ1rS2tU"))
     }
 }
 

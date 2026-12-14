@@ -1770,6 +1770,29 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun gerenciarSetoresContent_exibeErroDeCarregamentoComBotaoTentarNovamente() {
+        var retried = false
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                GerenciarSetoresContent(
+                    setores = emptyList(),
+                    actionError = null,
+                    loadError = "Sem permissão para carregar os setores no Firebase.",
+                    onAdicionarSetor = { _, _ -> },
+                    onEditarSetor = { _, _, _ -> },
+                    onExcluirSetor = {},
+                    onRetryLoad = { retried = true },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("setores_load_error_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recarregar_setores_button").performClick()
+        assertTrue(retried)
+    }
+
+    @Test
     fun palletScannerDialog_exibeAlertaDeSsccDuplicadoNoMesmoTipo() {
         val existingSaida = Movimentacao(
             id = "m_dup",

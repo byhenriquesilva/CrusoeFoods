@@ -357,13 +357,13 @@ service cloud.firestore {
                                incoming().keys().hasOnly(['githubRepo', 'atualizadoPorEmail', 'atualizadoEm']) &&
                                isValidAtualizacaoConfig(incoming());
 
-      allow create: if isSignedIn() &&
-                       configId == 'setores_seed' &&
-                       incoming().keys().hasAll(['initialized', 'atualizadoEm']) &&
-                       incoming().keys().hasOnly(['initialized', 'atualizadoEm']) &&
-                       incoming().initialized == true &&
-                       incoming().atualizadoEm is timestamp &&
-                       incoming().atualizadoEm <= request.time;
+      allow create, update: if isSignedIn() &&
+                               configId == 'setores_seed' &&
+                               incoming().keys().hasAll(['initialized', 'atualizadoEm']) &&
+                               incoming().keys().hasOnly(['initialized', 'atualizadoEm']) &&
+                               incoming().initialized == true &&
+                               incoming().atualizadoEm is timestamp &&
+                               incoming().atualizadoEm <= request.time;
 
       allow delete: if isDev() && configId == 'atualizacoes';
     }

@@ -52,6 +52,10 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -63,12 +67,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.Locale
 
@@ -271,14 +276,46 @@ class TurnoLogViewModel(
                 initialValue = emptyList(),
             )
 
-    private val _setoresSeedConcluido = MutableStateFlow(false)
+    val isOnline: StateFlow<Boolean> = isOnlineFlow
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = true,
+        )
 
+    private val _setoresSeedConcluido = MutableStateFlow(false)
+    private val _setoresRetryTrigger = MutableStateFlow(0L)
+    private val _setoresLoadError = MutableStateFlow<String?>(null)
+    val setoresLoadError: StateFlow<String?> = _setoresLoadError.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val setoresCustomizados: StateFlow<List<SetorCadastrado>> =
-        repository.observeSetores(currentUserId)
-            .catch { error ->
-                val root = unwrapFirestoreError(error)
-                Log.w(TAG, "Error observing setores", root)
-                emit(emptyList())
+        combine(isOnline, _setoresRetryTrigger) { online, trigger -> online to trigger }
+            .flatMapLatest {
+                repository.observeSetores(currentUserId)
+                    .onEach { _setoresLoadError.value = null }
+                    .retryWhen { cause, attempt ->
+                        val root = unwrapFirestoreError(cause)
+                        if (root is CancellationException || attempt >= 2) {
+                            false
+                        } else {
+                            Log.w(TAG, "Retrying setores observation (attempt=${attempt + 1})", root)
+                            delay(800L * (attempt + 1))
+                            true
+                        }
+                    }
+                    .catch { error ->
+                        val root = unwrapFirestoreError(error)
+                        Log.w(TAG, "Error observing setores", root)
+                        val firestoreErr = root as? FirebaseFirestoreException
+                        _setoresLoadError.value = if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                            "Sem permissão para carregar os setores no Firebase. Verifique sua conexão e tente novamente."
+                        } else {
+                            "Não foi possível carregar os setores salvos. Tente novamente."
+                        }
+                        emit(emptyList())
+                    }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -287,9 +324,10 @@ class TurnoLogViewModel(
             )
 
     val todosSetoresDisponiveis: StateFlow<List<String>> =
-        combine(setoresCustomizados, _setoresSeedConcluido) { setores, seedConcluido ->
+        combine(setoresCustomizados, _setoresSeedConcluido, _setoresLoadError) { setores, seedConcluido, loadError ->
             when {
                 setores.isNotEmpty() -> setores.map { it.nome }.distinctBy { it.trim().lowercase() }
+                loadError != null -> TurnoLogDefaults.setoresPadrao
                 seedConcluido -> emptyList()
                 else -> TurnoLogDefaults.setoresPadrao
             }
@@ -341,14 +379,6 @@ class TurnoLogViewModel(
     private val _updatingCargoUserId = MutableStateFlow<String?>(null)
     val updatingCargoUserId: StateFlow<String?> = _updatingCargoUserId.asStateFlow()
 
-    val isOnline: StateFlow<Boolean> = isOnlineFlow
-        .distinctUntilChanged()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = true,
-        )
-
     val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
         .stateIn(
             scope = viewModelScope,
@@ -378,24 +408,66 @@ class TurnoLogViewModel(
     val pendingApkInstall: StateFlow<File?> = _pendingApkInstall.asStateFlow()
 
     private var apkDownloadJob: Job? = null
+    private val startupMigrationMutex = Mutex()
+    private var legacyMigrationCompletedInSession = false
+    private var readableMigrationCompletedInSession = false
+    private var readableAdminMigrationCompletedInSession = false
 
     init {
         viewModelScope.launch {
             repository.registrarContaConectada()
-            // Executa migração de dados legacy para globais apenas uma vez por usuário,
-            // evitando re-leitura/re-gravação desnecessária a cada criação do ViewModel.
-            val migrationKey = "migration_legacy_to_global_v1_done_$currentUserId"
-            val alreadyMigrated = prefs?.getBoolean(migrationKey, false) ?: false
-            if (!alreadyMigrated) {
-                val prodResult = repository.migrarProdutosLocaisParaGlobal()
-                val setorResult = repository.migrarSetoresLocaisEPadroesParaGlobal()
-                if (prodResult.isSuccess && setorResult.isSuccess) {
-                    _setoresSeedConcluido.value = true
-                    prefs?.edit()?.putBoolean(migrationKey, true)?.apply()
-                }
-            } else {
-                _setoresSeedConcluido.value = true
+        }
+        viewModelScope.launch {
+            combine(isOnline, canManageOtherAccounts) { online, canManage ->
+                online to canManage
             }
+                .distinctUntilChanged()
+                .collect { (online, canManage) ->
+                    if (!online) return@collect
+                    startupMigrationMutex.withLock {
+                        val legacyKey = "migration_legacy_to_global_v1_done_$currentUserId"
+                        val alreadyLegacyMigrated = legacyMigrationCompletedInSession ||
+                            (prefs?.getBoolean(legacyKey, false) ?: false)
+                        val legacyOk = if (!alreadyLegacyMigrated) {
+                            val prodResult = repository.migrarProdutosLocaisParaGlobal()
+                            val setorResult = repository.migrarSetoresLocaisEPadroesParaGlobal()
+                            if (prodResult.isSuccess && setorResult.isSuccess) {
+                                _setoresSeedConcluido.value = true
+                                legacyMigrationCompletedInSession = true
+                                prefs?.edit()?.putBoolean(legacyKey, true)?.apply()
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            _setoresSeedConcluido.value = true
+                            legacyMigrationCompletedInSession = true
+                            true
+                        }
+
+                        if (!legacyOk) return@withLock
+
+                        val readableUserKey = "migration_readable_doc_ids_v1_done_$currentUserId"
+                        val readableAdminKey = "migration_readable_doc_ids_v1_admin_done_$currentUserId"
+                        val userMigrated = readableMigrationCompletedInSession ||
+                            (prefs?.getBoolean(readableUserKey, false) ?: false)
+                        val adminMigrated = !canManage ||
+                            readableAdminMigrationCompletedInSession ||
+                            (prefs?.getBoolean(readableAdminKey, false) ?: false)
+
+                        if (!userMigrated || !adminMigrated) {
+                            val readableResult = repository.migrarIdsLegiveisNoFirebase()
+                            if (readableResult.isSuccess) {
+                                readableMigrationCompletedInSession = true
+                                prefs?.edit()?.putBoolean(readableUserKey, true)?.apply()
+                                if (canManage) {
+                                    readableAdminMigrationCompletedInSession = true
+                                    prefs?.edit()?.putBoolean(readableAdminKey, true)?.apply()
+                                }
+                            }
+                        }
+                    }
+                }
         }
         viewModelScope.launch {
             canManageOtherAccounts.collect { canManage ->
@@ -588,11 +660,12 @@ class TurnoLogViewModel(
             _actionError.value = null
             try {
                 if (salvarSetorSeNovo && trimmedSetor.length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
-                    val alreadyExists = todosSetoresDisponiveis.value.any {
-                        it.trim().equals(trimmedSetor, ignoreCase = true)
+                    val alreadyExists = setoresCustomizados.value.any {
+                        it.nome.trim().equals(trimmedSetor, ignoreCase = true)
                     }
                     if (!alreadyExists) {
                         repository.cadastrarSetor(trimmedSetor)
+                            .onSuccess { recarregarSetores() }
                     }
                 }
                 val result = repository.criarRegistroDiario(
@@ -636,11 +709,12 @@ class TurnoLogViewModel(
             _actionError.value = null
             try {
                 if (salvarSetorSeNovo && trimmedSetor.length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
-                    val alreadyExists = todosSetoresDisponiveis.value.any {
-                        it.trim().equals(trimmedSetor, ignoreCase = true)
+                    val alreadyExists = setoresCustomizados.value.any {
+                        it.nome.trim().equals(trimmedSetor, ignoreCase = true)
                     }
                     if (!alreadyExists) {
                         repository.cadastrarSetor(trimmedSetor)
+                            .onSuccess { recarregarSetores() }
                     }
                 }
                 repository.atualizarRegistroDiario(
@@ -1467,6 +1541,11 @@ class TurnoLogViewModel(
         }
     }
 
+    fun recarregarSetores() {
+        _setoresLoadError.value = null
+        _setoresRetryTrigger.update { it + 1L }
+    }
+
     fun cadastrarSetor(nome: String, onSuccess: () -> Unit = {}) {
         val trimmed = nome.trim()
         if (trimmed.length < TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
@@ -1477,7 +1556,7 @@ class TurnoLogViewModel(
             _actionError.value = "O setor deve ter no máximo ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
             return
         }
-        val exists = todosSetoresDisponiveis.value.any { it.trim().equals(trimmed, ignoreCase = true) }
+        val exists = setoresCustomizados.value.any { it.nome.trim().equals(trimmed, ignoreCase = true) }
         if (exists) {
             _actionError.value = "Este setor já está cadastrado."
             return
@@ -1485,9 +1564,19 @@ class TurnoLogViewModel(
         viewModelScope.launch {
             _actionError.value = null
             repository.cadastrarSetor(trimmed)
-                .onSuccess { onSuccess() }
+                .onSuccess {
+                    if (_setoresLoadError.value != null) {
+                        recarregarSetores()
+                    }
+                    onSuccess()
+                }
                 .onFailure { err ->
-                    _actionError.value = err.localizedMessage ?: "Não foi possível cadastrar o setor."
+                    val firestoreErr = unwrapFirestoreError(err) as? FirebaseFirestoreException
+                    _actionError.value = if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        "Permissão negada no Firebase ao cadastrar o setor. Verifique sua conexão e conta autenticada."
+                    } else {
+                        err.localizedMessage ?: "Não foi possível cadastrar o setor."
+                    }
                 }
         }
     }
@@ -1514,7 +1603,12 @@ class TurnoLogViewModel(
             repository.atualizarSetor(setorId, trimmed)
                 .onSuccess { onSuccess() }
                 .onFailure { err ->
-                    _actionError.value = err.localizedMessage ?: "Não foi possível atualizar o setor."
+                    val firestoreErr = unwrapFirestoreError(err) as? FirebaseFirestoreException
+                    _actionError.value = if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        "Permissão negada no Firebase ao atualizar o setor."
+                    } else {
+                        err.localizedMessage ?: "Não foi possível atualizar o setor."
+                    }
                 }
         }
     }
@@ -1524,7 +1618,12 @@ class TurnoLogViewModel(
             _actionError.value = null
             repository.excluirSetor(setorId)
                 .onFailure { err ->
-                    _actionError.value = err.localizedMessage ?: "Não foi possível remover o setor."
+                    val firestoreErr = unwrapFirestoreError(err) as? FirebaseFirestoreException
+                    _actionError.value = if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        "Permissão negada no Firebase ao remover o setor."
+                    } else {
+                        err.localizedMessage ?: "Não foi possível remover o setor."
+                    }
                 }
         }
     }
