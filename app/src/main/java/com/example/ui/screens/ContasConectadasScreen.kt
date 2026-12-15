@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -344,7 +345,10 @@ fun ContasConectadasContent(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    OutlinedButton(onClick = onVoltarParaMeusRegistros) {
+                                    OutlinedButton(
+                                        onClick = onVoltarParaMeusRegistros,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
                                         Text("Voltar para meus registros")
                                     }
                                 }

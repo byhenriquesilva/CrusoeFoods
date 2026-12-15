@@ -9,18 +9,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -112,6 +116,7 @@ import com.example.data.model.formatarTituloPeriodo
 import com.example.data.export.ConsolidatedExportScope
 import com.example.data.export.ReportExporter
 import com.example.ui.components.ApkInstallLaunchResult
+import com.example.ui.components.AssinaturaIncompativelDialog
 import com.example.ui.components.AtualizacoesGitHubBottomSheet
 import com.example.ui.components.ContaFiltroSelectorCard
 import com.example.ui.components.EditarRegistroBottomSheet
@@ -133,7 +138,9 @@ import com.example.ui.components.utcMillisToIsoDate
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.viewmodel.TurnoLogViewModel
 import com.example.ui.viewmodel.UiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -190,6 +197,8 @@ fun RegistrosListScreen(
     var pendingBackupJson by remember { mutableStateOf<String?>(null) }
     var pendingInstallAfterPermission by remember { mutableStateOf<File?>(null) }
     var showInstallPermissionDialog by remember { mutableStateOf(false) }
+    var mismatchInstallInfo by remember { mutableStateOf<ApkInstallLaunchResult.CertificateMismatch?>(null) }
+    var pendingExportApkFile by remember { mutableStateOf<File?>(null) }
 
     val tentarInstalarApk: (File) -> Unit = { apkFile ->
         when (val result = instalarApkLocal(context, apkFile)) {
@@ -197,6 +206,9 @@ fun RegistrosListScreen(
             ApkInstallLaunchResult.NeedsUnknownSourcesPermission -> {
                 pendingInstallAfterPermission = apkFile
                 showInstallPermissionDialog = true
+            }
+            is ApkInstallLaunchResult.CertificateMismatch -> {
+                mismatchInstallInfo = result
             }
             is ApkInstallLaunchResult.Error -> {
                 scope.launch {
@@ -257,6 +269,42 @@ fun RegistrosListScreen(
                 scope.launch { snackbarHostState.showSnackbar("Backup exportado com sucesso.") }
             }.onFailure { err ->
                 scope.launch { snackbarHostState.showSnackbar("Erro ao gravar arquivo: ${err.localizedMessage}") }
+            }
+        }
+    }
+
+    val saveMismatchApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.android.package-archive"),
+    ) { uri ->
+        val sourceApk = pendingExportApkFile
+        pendingExportApkFile = null
+        if (uri != null && sourceApk != null) {
+            scope.launch {
+                val copyResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (!sourceApk.exists() || sourceApk.length() <= 0L) {
+                            error("Arquivo APK temporário não encontrado.")
+                        }
+                        val output = context.contentResolver.openOutputStream(uri)
+                            ?: error("Não foi possível gravar no destino selecionado.")
+                        output.use { outStream ->
+                            sourceApk.inputStream().use { inStream ->
+                                inStream.copyTo(outStream)
+                            }
+                        }
+                    }
+                }
+                copyResult.onSuccess {
+                    mismatchInstallInfo = null
+                    snackbarHostState.showSnackbar(
+                        message = "APK salvo! Agora desinstale a versão atual e abra o arquivo salvo para instalar.",
+                        duration = SnackbarDuration.Long,
+                    )
+                }.onFailure { err ->
+                    snackbarHostState.showSnackbar(
+                        "Erro ao salvar APK: ${err.localizedMessage ?: "falha de gravação."}"
+                    )
+                }
             }
         }
     }
@@ -467,6 +515,19 @@ fun RegistrosListScreen(
         )
     }
 
+    mismatchInstallInfo?.let { mismatch ->
+        AssinaturaIncompativelDialog(
+            apkFileName = mismatch.apkFile.name,
+            installedSha256 = mismatch.installedSha256,
+            archiveSha256 = mismatch.archiveSha256,
+            onSalvarApkClick = {
+                pendingExportApkFile = mismatch.apkFile
+                saveMismatchApkLauncher.launch(mismatch.apkFile.name.ifBlank { "CrusoeFoods-atualizacao.apk" })
+            },
+            onDismiss = { mismatchInstallInfo = null },
+        )
+    }
+
     if (showAtualizacoesSheet) {
         AtualizacoesGitHubBottomSheet(
             updateState = updateState,
@@ -636,15 +697,18 @@ fun RegistrosListScreen(
 
                     TextButton(
                         onClick = onAbrirProdutosClick,
-                        modifier = Modifier.testTag("menu_produtos_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("menu_produtos_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Inventory2,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("Produtos")
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("Produtos", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
 
                     Box {
@@ -1100,7 +1164,11 @@ fun RegistrosListScreen(
                                                         Text("Voltar para meus registros")
                                                     }
                                                 }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                @OptIn(ExperimentalLayoutApi::class)
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
                                                     if (apenasPeriodoFocado) {
                                                         OutlinedButton(onClick = { viewModel.alternarVerTodosPeriodos(true) }) {
                                                             Text("Ver todos os períodos")
@@ -1638,6 +1706,8 @@ private fun BackupRestoreBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1657,7 +1727,7 @@ private fun BackupRestoreBottomSheet(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .heightIn(min = 50.dp),
             ) {
                 Icon(Icons.Outlined.Backup, contentDescription = null)
                 Spacer(modifier = Modifier.size(8.dp))
@@ -1669,7 +1739,7 @@ private fun BackupRestoreBottomSheet(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .heightIn(min = 50.dp),
             ) {
                 Icon(Icons.Outlined.Restore, contentDescription = null)
                 Spacer(modifier = Modifier.size(8.dp))
@@ -1800,6 +1870,8 @@ fun GerenciarSetoresContent(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
+            .imePadding()
+            .navigationBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp)
             .testTag("gerenciar_setores_sheet"),
@@ -1817,40 +1889,58 @@ fun GerenciarSetoresContent(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = novoSetorNome,
-                onValueChange = {
-                    novoSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
-                    if (actionError != null) {
-                        onClearActionError()
-                    }
-                },
-                label = { Text("Novo setor") },
-                placeholder = { Text("Ex.: Paletização") },
-                supportingText = {
-                    Text("${novoSetorNome.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
-                },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("novo_setor_input"),
-            )
-            OutlinedButton(
-                onClick = {
-                    onAdicionarSetor(novoSetorNome) {
-                        novoSetorNome = ""
-                    }
-                },
-                modifier = Modifier
-                    .height(52.dp)
-                    .testTag("adicionar_setor_button"),
-            ) {
-                Text("Adicionar")
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stackInput = maxWidth < 330.dp
+            val setorInput: @Composable (Modifier) -> Unit = { inputModifier ->
+                OutlinedTextField(
+                    value = novoSetorNome,
+                    onValueChange = {
+                        novoSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                        if (actionError != null) {
+                            onClearActionError()
+                        }
+                    },
+                    label = { Text("Novo setor") },
+                    placeholder = { Text("Ex.: Paletização") },
+                    supportingText = {
+                        Text("${novoSetorNome.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
+                    },
+                    singleLine = true,
+                    modifier = inputModifier.testTag("novo_setor_input"),
+                )
+            }
+            val addButton: @Composable (Modifier) -> Unit = { btnModifier ->
+                OutlinedButton(
+                    onClick = {
+                        onAdicionarSetor(novoSetorNome) {
+                            novoSetorNome = ""
+                        }
+                    },
+                    modifier = btnModifier
+                        .heightIn(min = 52.dp)
+                        .testTag("adicionar_setor_button"),
+                ) {
+                    Text("Adicionar", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            if (stackInput) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    setorInput(Modifier.fillMaxWidth())
+                    addButton(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    setorInput(Modifier.weight(1f))
+                    addButton(Modifier)
+                }
             }
         }
 

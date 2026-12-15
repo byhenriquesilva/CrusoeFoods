@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,6 +12,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -199,8 +203,10 @@ fun MovimentacaoFormBody(
             modifier = modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -442,34 +448,68 @@ fun MovimentacaoFormBody(
                                     .testTag("input_numero_prensa"),
                             )
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = dataFabricacao,
-                                    onValueChange = {
-                                        dataFabricacao = it.take(TurnoLogLimits.MAX_DATA_FABRICACAO_LENGTH)
-                                    },
-                                    label = { Text("Data Fabricação") },
-                                    placeholder = { Text("Ex.: 29.09.2026") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("input_data_fabricacao"),
-                                )
-                                OutlinedTextField(
-                                    value = horaCriacao,
-                                    onValueChange = {
-                                        horaCriacao = it.take(TurnoLogLimits.MAX_HORA_CRIACAO_LENGTH)
-                                    },
-                                    label = { Text("Hora Criação") },
-                                    placeholder = { Text("Ex.: 18:38:10") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("input_hora_criacao"),
-                                )
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                if (maxWidth < 360.dp) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = dataFabricacao,
+                                            onValueChange = {
+                                                dataFabricacao = it.take(TurnoLogLimits.MAX_DATA_FABRICACAO_LENGTH)
+                                            },
+                                            label = { Text("Data Fabricação") },
+                                            placeholder = { Text("Ex.: 29.09.2026") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("input_data_fabricacao"),
+                                        )
+                                        OutlinedTextField(
+                                            value = horaCriacao,
+                                            onValueChange = {
+                                                horaCriacao = it.take(TurnoLogLimits.MAX_HORA_CRIACAO_LENGTH)
+                                            },
+                                            label = { Text("Hora Criação") },
+                                            placeholder = { Text("Ex.: 18:38:10") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("input_hora_criacao"),
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = dataFabricacao,
+                                            onValueChange = {
+                                                dataFabricacao = it.take(TurnoLogLimits.MAX_DATA_FABRICACAO_LENGTH)
+                                            },
+                                            label = { Text("Data Fabricação") },
+                                            placeholder = { Text("Ex.: 29.09.2026") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("input_data_fabricacao"),
+                                        )
+                                        OutlinedTextField(
+                                            value = horaCriacao,
+                                            onValueChange = {
+                                                horaCriacao = it.take(TurnoLogLimits.MAX_HORA_CRIACAO_LENGTH)
+                                            },
+                                            label = { Text("Hora Criação") },
+                                            placeholder = { Text("Ex.: 18:38:10") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("input_hora_criacao"),
+                                        )
+                                    }
+                                }
                             }
 
                             OutlinedTextField(
@@ -606,7 +646,7 @@ fun MovimentacaoFormBody(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("ok_movimentacao_button"),
                 ) {
                     Text(
@@ -669,7 +709,7 @@ fun MovimentacaoFormBody(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("salvar_movimentacao_button"),
                 ) {
                     if (isSubmitting) {
@@ -713,6 +753,7 @@ private fun SugestoesCatalogoCard(
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                         .testTag("sugestao_produto_${produto.sku}"),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = produto.nomeItem,

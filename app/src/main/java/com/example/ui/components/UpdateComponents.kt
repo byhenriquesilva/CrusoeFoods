@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -14,12 +15,13 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,6 +52,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,71 +64,173 @@ import com.example.data.update.UpdateDownloadState
 import com.example.data.update.formatFileSizePtBr
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.io.File
+import java.security.MessageDigest
 import kotlin.math.roundToInt
+
+sealed interface ApkSignatureCheckResult {
+    data object Matched : ApkSignatureCheckResult
+    data class PackageMismatch(val archivePackageName: String) : ApkSignatureCheckResult
+    data class CertificateMismatch(
+        val installedSha256: String,
+        val archiveSha256: String,
+    ) : ApkSignatureCheckResult
+    data object UnreadableArchive : ApkSignatureCheckResult
+    data object UnreadableInstalled : ApkSignatureCheckResult
+}
 
 sealed interface ApkInstallLaunchResult {
     data object Launched : ApkInstallLaunchResult
     data object NeedsUnknownSourcesPermission : ApkInstallLaunchResult
+    data class CertificateMismatch(
+        val apkFile: File,
+        val installedSha256: String,
+        val archiveSha256: String,
+    ) : ApkInstallLaunchResult
     data class Error(val message: String) : ApkInstallLaunchResult
+}
+
+internal fun sha256Fingerprint(certBytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(certBytes)
+    return digest.joinToString(":") { byte -> "%02X".format(byte) }
+}
+
+@Suppress("DEPRECATION")
+private fun extrairCertificadosPackageInfo(info: PackageInfo?): List<ByteArray> {
+    if (info == null) return emptyList()
+    val certsByHash = linkedMapOf<String, ByteArray>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val signingInfo = info.signingInfo
+        signingInfo?.apkContentsSigners?.forEach { sig ->
+            val bytes = sig.toByteArray()
+            if (bytes.isNotEmpty()) {
+                certsByHash.putIfAbsent(sha256Fingerprint(bytes), bytes)
+            }
+        }
+        signingInfo?.signingCertificateHistory?.forEach { sig ->
+            val bytes = sig.toByteArray()
+            if (bytes.isNotEmpty()) {
+                certsByHash.putIfAbsent(sha256Fingerprint(bytes), bytes)
+            }
+        }
+    }
+    info.signatures?.forEach { sig ->
+        val bytes = sig.toByteArray()
+        if (bytes.isNotEmpty()) {
+            certsByHash.putIfAbsent(sha256Fingerprint(bytes), bytes)
+        }
+    }
+    return certsByHash.values.toList()
+}
+
+@Suppress("DEPRECATION")
+private fun assinaturaFlagsCandidatas(): List<Int> {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        listOf(
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES,
+            PackageManager.GET_SIGNING_CERTIFICATES,
+            PackageManager.GET_SIGNATURES,
+        )
+    } else {
+        listOf(PackageManager.GET_SIGNATURES)
+    }
+}
+
+/**
+ * Compara o certificado do APK baixado com o certificado do app instalado,
+ * tentando as flags modernas (API 28+) e legadas (v1) para evitar falsos negativos.
+ */
+@Suppress("DEPRECATION")
+fun diagnosticarAssinaturaApk(context: Context, apkFile: File): ApkSignatureCheckResult {
+    return runCatching {
+        val pm = context.packageManager
+        val flagsList = assinaturaFlagsCandidatas()
+
+        val installedCerts = flagsList.asSequence()
+            .mapNotNull { flags ->
+                runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull()
+            }
+            .flatMap { extrairCertificadosPackageInfo(it).asSequence() }
+            .associateBy { sha256Fingerprint(it) }
+
+        if (installedCerts.isEmpty()) {
+            return@runCatching ApkSignatureCheckResult.UnreadableInstalled
+        }
+
+        var firstArchiveInfo: PackageInfo? = null
+        val archiveCerts = linkedMapOf<String, ByteArray>()
+        for (flags in flagsList) {
+            val archive = runCatching {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            }.getOrNull()
+            if (archive != null && firstArchiveInfo == null) {
+                firstArchiveInfo = archive
+            }
+            extrairCertificadosPackageInfo(archive).forEach { bytes ->
+                archiveCerts.putIfAbsent(sha256Fingerprint(bytes), bytes)
+            }
+            if (archiveCerts.isNotEmpty()) break
+        }
+
+        val archiveInfo = firstArchiveInfo ?: return@runCatching ApkSignatureCheckResult.UnreadableArchive
+        val archivePkg = archiveInfo.packageName
+        if (!archivePkg.isNullOrBlank() && archivePkg != context.packageName) {
+            return@runCatching ApkSignatureCheckResult.PackageMismatch(archivePkg)
+        }
+
+        if (archiveCerts.isEmpty()) {
+            return@runCatching ApkSignatureCheckResult.UnreadableArchive
+        }
+
+        val hasMatch = archiveCerts.keys.any { it in installedCerts.keys }
+        if (hasMatch) {
+            ApkSignatureCheckResult.Matched
+        } else {
+            ApkSignatureCheckResult.CertificateMismatch(
+                installedSha256 = installedCerts.keys.first(),
+                archiveSha256 = archiveCerts.keys.first(),
+            )
+        }
+    }.getOrDefault(ApkSignatureCheckResult.UnreadableArchive)
 }
 
 /**
  * Verifica se o APK baixado está assinado com o mesmo certificado do app instalado.
- * Isso evita a instalação de APKs maliciosos ou de outras origens no lugar do app oficial.
  */
-@Suppress("DEPRECATION")
-fun verificaAssinaturaApk(context: Context, apkFile: File): Boolean {
-    return runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val installed = context.packageManager.getPackageInfo(
-                context.packageName,
-                PackageManager.GET_SIGNING_CERTIFICATES
-            )
-            val installedSigners = installed.signingInfo?.apkContentsSigners
-                ?: return@runCatching false
+fun verificaAssinaturaApk(context: Context, apkFile: File): Boolean =
+    diagnosticarAssinaturaApk(context, apkFile) is ApkSignatureCheckResult.Matched
 
-            val archive = context.packageManager.getPackageArchiveInfo(
-                apkFile.absolutePath,
-                PackageManager.GET_SIGNING_CERTIFICATES
-            )
-            val apkSigners = archive?.signingInfo?.apkContentsSigners
-                ?: return@runCatching false
-
-            apkSigners.any { apkCert ->
-                installedSigners.any { installedCert ->
-                    java.util.Arrays.equals(apkCert.toByteArray(), installedCert.toByteArray())
-                }
-            }
-        } else {
-            val installed = context.packageManager.getPackageInfo(
-                context.packageName,
-                PackageManager.GET_SIGNATURES
-            )
-            val installedSigners = installed.signatures ?: return@runCatching false
-
-            val archive = context.packageManager.getPackageArchiveInfo(
-                apkFile.absolutePath,
-                PackageManager.GET_SIGNATURES
-            )
-            val apkSigners = archive?.signatures ?: return@runCatching false
-
-            apkSigners.any { apkCert ->
-                installedSigners.any { installedCert ->
-                    java.util.Arrays.equals(apkCert.toByteArray(), installedCert.toByteArray())
-                }
-            }
-        }
-    }.getOrDefault(false)
-}
-
-fun instalarApkLocal(context: Context, apkFile: File): ApkInstallLaunchResult {
+fun instalarApkLocal(
+    context: Context,
+    apkFile: File,
+    signatureChecker: (Context, File) -> ApkSignatureCheckResult = ::diagnosticarAssinaturaApk,
+): ApkInstallLaunchResult {
     if (!apkFile.exists() || apkFile.length() <= 0L) {
         return ApkInstallLaunchResult.Error("Arquivo de atualização não encontrado.")
     }
-    if (!verificaAssinaturaApk(context, apkFile)) {
-        return ApkInstallLaunchResult.Error(
-            "O arquivo de atualização não está assinado com o certificado do app instalado. Instalação bloqueada por segurança."
-        )
+    when (val check = signatureChecker(context, apkFile)) {
+        ApkSignatureCheckResult.Matched -> Unit
+        is ApkSignatureCheckResult.CertificateMismatch -> {
+            return ApkInstallLaunchResult.CertificateMismatch(
+                apkFile = apkFile,
+                installedSha256 = check.installedSha256,
+                archiveSha256 = check.archiveSha256,
+            )
+        }
+        is ApkSignatureCheckResult.PackageMismatch -> {
+            return ApkInstallLaunchResult.Error(
+                "O arquivo baixado pertence a outro aplicativo (${check.archivePackageName}) e não pode atualizar o Crusoé Foods."
+            )
+        }
+        ApkSignatureCheckResult.UnreadableArchive -> {
+            return ApkInstallLaunchResult.Error(
+                "Não foi possível validar o arquivo APK baixado (arquivo corrompido ou sem assinatura). Tente baixar novamente."
+            )
+        }
+        ApkSignatureCheckResult.UnreadableInstalled -> {
+            return ApkInstallLaunchResult.Error(
+                "Não foi possível verificar o certificado do aplicativo instalado."
+            )
+        }
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
         return ApkInstallLaunchResult.NeedsUnknownSourcesPermission
@@ -267,7 +373,7 @@ fun UpdateAvailableBanner(
                                     onClick = onCancelarDownloadClick,
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .height(44.dp)
+                                        .heightIn(min = 44.dp)
                                         .testTag("cancelar_download_banner_button"),
                                 ) {
                                     Icon(
@@ -287,34 +393,13 @@ fun UpdateAvailableBanner(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Button(
-                                    onClick = onBaixarAtualizacaoClick,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("instalar_atualizacao_banner_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.InstallMobile,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text("Instalar atualização")
-                                }
-                                TextButton(
-                                    onClick = onVerDetalhesClick,
-                                    modifier = Modifier.height(48.dp),
-                                ) {
-                                    Text("Detalhes")
-                                }
-                            }
+                            UpdateBannerActionRow(
+                                primaryText = "Instalar atualização",
+                                primaryIcon = Icons.Filled.InstallMobile,
+                                primaryTestTag = "instalar_atualizacao_banner_button",
+                                onPrimaryClick = onBaixarAtualizacaoClick,
+                                onVerDetalhesClick = onVerDetalhesClick,
+                            )
                         }
 
                         is UpdateDownloadState.Error -> {
@@ -323,34 +408,13 @@ fun UpdateAvailableBanner(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Button(
-                                    onClick = onBaixarAtualizacaoClick,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("baixar_atualizacao_banner_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Download,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text("Tentar novamente")
-                                }
-                                TextButton(
-                                    onClick = onVerDetalhesClick,
-                                    modifier = Modifier.height(48.dp),
-                                ) {
-                                    Text("Detalhes")
-                                }
-                            }
+                            UpdateBannerActionRow(
+                                primaryText = "Tentar novamente",
+                                primaryIcon = Icons.Filled.Download,
+                                primaryTestTag = "baixar_atualizacao_banner_button",
+                                onPrimaryClick = onBaixarAtualizacaoClick,
+                                onVerDetalhesClick = onVerDetalhesClick,
+                            )
                         }
 
                         UpdateDownloadState.Idle -> {
@@ -363,36 +427,88 @@ fun UpdateAvailableBanner(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Button(
-                                    onClick = onBaixarAtualizacaoClick,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("baixar_atualizacao_banner_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Download,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text("Baixar e atualizar")
-                                }
-                                TextButton(
-                                    onClick = onVerDetalhesClick,
-                                    modifier = Modifier.height(48.dp),
-                                ) {
-                                    Text("Detalhes")
-                                }
-                            }
+                            UpdateBannerActionRow(
+                                primaryText = "Baixar e atualizar",
+                                primaryIcon = Icons.Filled.Download,
+                                primaryTestTag = "baixar_atualizacao_banner_button",
+                                onPrimaryClick = onBaixarAtualizacaoClick,
+                                onVerDetalhesClick = onVerDetalhesClick,
+                            )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateBannerActionRow(
+    primaryText: String,
+    primaryIcon: ImageVector,
+    primaryTestTag: String,
+    onPrimaryClick: () -> Unit,
+    onVerDetalhesClick: () -> Unit,
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackButtons = maxWidth < 310.dp
+        if (stackButtons) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(
+                    onClick = onPrimaryClick,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag(primaryTestTag),
+                ) {
+                    Icon(
+                        imageVector = primaryIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(
+                    onClick = onVerDetalhesClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    Text("Detalhes", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onPrimaryClick,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(primaryTestTag),
+                ) {
+                    Icon(
+                        imageVector = primaryIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(
+                    onClick = onVerDetalhesClick,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Detalhes", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -603,6 +719,132 @@ fun PermissaoInstalarApkDialog(
     )
 }
 
+@Composable
+fun AssinaturaIncompativelDialog(
+    apkFileName: String,
+    installedSha256: String,
+    archiveSha256: String,
+    onSalvarApkClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(28.dp),
+            )
+        },
+        title = {
+            Text(
+                text = "Assinatura do APK diferente",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "O Android não permite substituir um aplicativo diretamente quando o APK instalado usa um certificado diferente do APK baixado (por exemplo, versão Debug/teste instalada no aparelho vs versão Release do GitHub).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+
+                Text(
+                    text = "Como atualizar agora:",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "1. Toque em \"Salvar APK no aparelho\" para guardar o instalador antes de remover o app atual.\n" +
+                        "2. Desinstale o aplicativo atual e abra o APK salvo pelo gerenciador de arquivos.\n" +
+                        "Seus registros na nuvem continuam salvos na sua conta Google.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Arquivo: $apkFileName",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Certificado instalado (SHA-256):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = installedSha256,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("certificado_instalado_sha256"),
+                        )
+                        Text(
+                            text = "Certificado do APK baixado (SHA-256):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = archiveSha256,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("certificado_baixado_sha256"),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onSalvarApkClick,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("salvar_apk_incompativel_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Salvar APK no aparelho")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("fechar_assinatura_incompativel_button"),
+            ) {
+                Text("Fechar")
+            }
+        },
+        modifier = Modifier.testTag("assinatura_incompativel_dialog"),
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AtualizacoesGitHubBottomSheet(
@@ -625,9 +867,10 @@ fun AtualizacoesGitHubBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
-                .verticalScroll(rememberScrollState())
                 .testTag("atualizacoes_github_sheet"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -718,7 +961,7 @@ fun AtualizacoesGitHubBottomSheet(
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(48.dp),
+                                            .heightIn(min = 48.dp),
                                     ) {
                                         Text("Cancelar download")
                                     }
@@ -735,7 +978,7 @@ fun AtualizacoesGitHubBottomSheet(
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("baixar_atualizacao_sheet_button"),
                                     ) {
                                         Icon(Icons.Filled.InstallMobile, contentDescription = null)
@@ -755,7 +998,7 @@ fun AtualizacoesGitHubBottomSheet(
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("baixar_atualizacao_sheet_button"),
                                     ) {
                                         Icon(Icons.Filled.Download, contentDescription = null)
@@ -770,7 +1013,7 @@ fun AtualizacoesGitHubBottomSheet(
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("baixar_atualizacao_sheet_button"),
                                     ) {
                                         Icon(Icons.Filled.Download, contentDescription = null)
@@ -844,7 +1087,7 @@ fun AtualizacoesGitHubBottomSheet(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("verificar_atualizacao_button"),
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null)

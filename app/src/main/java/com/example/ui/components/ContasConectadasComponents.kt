@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -460,62 +463,91 @@ fun ContaSelectorItemCard(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                     modifier = Modifier.padding(horizontal = 14.dp),
                 )
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = if (conta.cargo == CargoPermissao.ADMIN) {
-                            "Acesso compartilhado ativo"
-                        } else {
-                            "Acesso restrito aos próprios registros"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
-                    )
+                    val stackRoleControls = maxWidth < 330.dp
+                    val roleStatusText = if (conta.cargo == CargoPermissao.ADMIN) {
+                        "Acesso compartilhado ativo"
+                    } else {
+                        "Acesso restrito aos próprios registros"
+                    }
+                    val roleButton: @Composable (Modifier) -> Unit = { btnModifier ->
+                        FilledTonalButton(
+                            onClick = {
+                                onAbrirEditorCargo?.invoke() ?: onAlterarCargo?.invoke(
+                                    if (conta.cargo == CargoPermissao.ADMIN) CargoPermissao.USUARIO else CargoPermissao.ADMIN
+                                )
+                            },
+                            enabled = !isUpdatingCargo,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = btnModifier
+                                .heightIn(min = 48.dp)
+                                .testTag("editar_cargo_${conta.userId}"),
+                        ) {
+                            if (isUpdatingCargo) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Salvando...",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = "Alterar tag de permissão de ${conta.tituloDisplay}",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Alterar permissão",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
 
-                    FilledTonalButton(
-                        onClick = {
-                            onAbrirEditorCargo?.invoke() ?: onAlterarCargo?.invoke(
-                                if (conta.cargo == CargoPermissao.ADMIN) CargoPermissao.USUARIO else CargoPermissao.ADMIN
-                            )
-                        },
-                        enabled = !isUpdatingCargo,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("editar_cargo_${conta.userId}"),
-                    ) {
-                        if (isUpdatingCargo) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                    if (stackRoleControls) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
-                                text = "Salvando...",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                text = roleStatusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = "Alterar tag de permissão de ${conta.tituloDisplay}",
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            roleButton(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             Text(
-                                text = "Alterar permissão",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                text = roleStatusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
                             )
+                            roleButton(Modifier)
                         }
                     }
                 }
@@ -547,6 +579,7 @@ fun GerenciarCargoBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
                 .testTag("gerenciar_cargo_sheet"),
@@ -653,56 +686,81 @@ fun GerenciarCargoBottomSheet(
                 modifier = Modifier.testTag("cargo_option_usuario_${conta.userId}"),
             )
 
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(
-                    onClick = onDismiss,
-                    enabled = !isUpdating,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("Cancelar")
+                val stackFooter = maxWidth < 300.dp
+                val isUnchanged = selectedCargo == conta.cargo
+                val confirmButton: @Composable (Modifier) -> Unit = { btnModifier ->
+                    Button(
+                        onClick = { onConfirmarCargo(selectedCargo) },
+                        enabled = !isUnchanged && !isUpdating,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = btnModifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirmar_cargo_button"),
+                    ) {
+                        if (isUpdating) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Salvando...", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isUnchanged) {
+                                    "Permissão atual: ${selectedCargo.label}"
+                                } else {
+                                    "Aplicar tag ${selectedCargo.label}"
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
 
-                val isUnchanged = selectedCargo == conta.cargo
-                Button(
-                    onClick = { onConfirmarCargo(selectedCargo) },
-                    enabled = !isUnchanged && !isUpdating,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("confirmar_cargo_button"),
-                ) {
-                    if (isUpdating) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Salvando...")
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isUnchanged) {
-                                "Permissão atual: ${selectedCargo.label}"
-                            } else {
-                                "Aplicar tag ${selectedCargo.label}"
-                            },
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                if (stackFooter) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        confirmButton(Modifier.fillMaxWidth())
+                        TextButton(
+                            onClick = onDismiss,
+                            enabled = !isUpdating,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text("Cancelar", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = onDismiss,
+                            enabled = !isUpdating,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Cancelar", maxLines = 1, softWrap = false)
+                        }
+                        confirmButton(Modifier.weight(1f))
                     }
                 }
             }
@@ -900,6 +958,8 @@ fun ContasConectadasBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
                 .testTag("contas_conectadas_sheet"),

@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,7 +29,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -114,6 +117,7 @@ fun ContinuousScanReviewDialog(
         },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = false,
             dismissOnClickOutside = false,
         ),
@@ -192,13 +196,16 @@ fun ContinuousScanReviewDialog(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "${items.size} leitura(s) • ${formatCount(totalPaletes)} palete(s)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${formatCount(totalUnidades)} un",
@@ -316,14 +323,15 @@ fun ContinuousScanReviewDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(24.dp),
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 shape = RoundedCornerShape(16.dp),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
                             ) {
                                 Column(
                                     modifier = Modifier.padding(24.dp),
@@ -611,7 +619,7 @@ fun ContinuousScanReviewDialog(
 
             if (itemParaEditar != null) {
                 val editing = itemParaEditar!!
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.52f))
@@ -622,6 +630,7 @@ fun ContinuousScanReviewDialog(
                         ),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
+                    val sheetHeightFraction = if (maxHeight < 520.dp) 0.96f else 0.92f
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -629,7 +638,7 @@ fun ContinuousScanReviewDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 640.dp)
-                            .fillMaxHeight(0.92f)
+                            .fillMaxHeight(sheetHeightFraction)
                             .imePadding()
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -639,7 +648,7 @@ fun ContinuousScanReviewDialog(
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .fillMaxSize()
                                 .navigationBarsPadding(),
                         ) {
                             Row(
@@ -669,6 +678,7 @@ fun ContinuousScanReviewDialog(
                                 scannedDraft = null,
                                 isSubmitting = false,
                                 serverError = null,
+                                modifier = Modifier.weight(1f),
                                 onSubmit = { sku, desc, lote, qtd, paletes, produtoId, palletDetails ->
                                     onEditItem(
                                         editing.localId,

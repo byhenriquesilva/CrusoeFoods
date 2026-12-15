@@ -6,6 +6,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -274,49 +275,39 @@ private fun LancamentoIndividualRow(
             .fillMaxWidth()
             .testTag("lancamento_item_${movimentacao.id}"),
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                val rowSummary = if (movimentacao.numeroPaletes > 0L) {
-                    val paletesText = if (movimentacao.numeroPaletes == 1L) {
-                        "1 palete"
+            val stackActions = maxWidth < 270.dp
+            val summaryContent: @Composable (Modifier) -> Unit = { colModifier ->
+                Column(
+                    modifier = colModifier,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    val rowSummary = if (movimentacao.numeroPaletes > 0L) {
+                        val paletesText = if (movimentacao.numeroPaletes == 1L) {
+                            "1 palete"
+                        } else {
+                            "${formatCount(movimentacao.numeroPaletes)} paletes"
+                        }
+                        "${formatCount(movimentacao.quantidade)} un • $paletesText"
                     } else {
-                        "${formatCount(movimentacao.numeroPaletes)} paletes"
+                        "${formatCount(movimentacao.quantidade)} un"
                     }
-                    "${formatCount(movimentacao.quantidade)} un • $paletesText"
-                } else {
-                    "${formatCount(movimentacao.quantidade)} un"
-                }
-                Text(
-                    text = rowSummary,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                val loteTexto = movimentacao.lote.trim().let {
-                    if (it.isBlank()) "Sem lote" else "Lote $it"
-                }
-                Text(
-                    text = loteTexto,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (movimentacao.numeroOrdem.isNotBlank()) {
                     Text(
-                        text = "Ordem ${movimentacao.numeroOrdem.trim()}",
+                        text = rowSummary,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    val loteTexto = movimentacao.lote.trim().let {
+                        if (it.isBlank()) "Sem lote" else "Lote $it"
+                    }
+                    Text(
+                        text = loteTexto,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = JetBrainsMonoFontFamily,
                         ),
@@ -324,53 +315,92 @@ private fun LancamentoIndividualRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (movimentacao.numeroOrdem.isNotBlank()) {
+                        Text(
+                            text = "Ordem ${movimentacao.numeroOrdem.trim()}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = formatTimestampFull(movimentacao.lancadoEm),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(
-                    text = formatTimestampFull(movimentacao.lancadoEm),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            }
+            val actionsContent: @Composable () -> Unit = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(
+                        onClick = onDuplicateClick,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("duplicar_lancamento_${movimentacao.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Duplicar item",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onEditClick,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("editar_lancamento_${movimentacao.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Editar lançamento",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onDeleteClick,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("excluir_lancamento_${movimentacao.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Excluir lançamento",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onDuplicateClick,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("duplicar_lancamento_${movimentacao.id}"),
+            if (stackActions) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = "Duplicar item",
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    summaryContent(Modifier.fillMaxWidth())
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        actionsContent()
+                    }
                 }
-                IconButton(
-                    onClick = onEditClick,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("editar_lancamento_${movimentacao.id}"),
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = "Editar lançamento",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onDeleteClick,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("excluir_lancamento_${movimentacao.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Excluir lançamento",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    summaryContent(Modifier.weight(1f))
+                    actionsContent()
                 }
             }
         }

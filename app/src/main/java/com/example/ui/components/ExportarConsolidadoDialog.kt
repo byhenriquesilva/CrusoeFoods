@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.export.ConsolidatedExportScope
 import com.example.data.export.ExportedReportFile
@@ -276,6 +277,8 @@ fun ExportarConsolidadoDialog(
                                         ),
                                         color = MaterialTheme.colorScheme.primary,
                                         textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
 
@@ -443,7 +446,7 @@ fun ExportarConsolidadoDialog(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .heightIn(min = 50.dp)
                                 .testTag("compartilhar_consolidado_button"),
                         ) {
                             Icon(
@@ -460,7 +463,7 @@ fun ExportarConsolidadoDialog(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("abrir_consolidado_button"),
                         ) {
                             Icon(

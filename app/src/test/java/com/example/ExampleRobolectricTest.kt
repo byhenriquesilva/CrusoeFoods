@@ -25,12 +25,17 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.example.data.model.CargoPermissao
 import com.example.data.model.ContaConectadaResumo
 import com.example.data.model.Movimentacao
@@ -62,6 +67,9 @@ import androidx.compose.ui.graphics.Color
 import com.crusoefoods.R
 import com.example.data.model.agruparMovimentacoesPorSkuELote
 import com.example.data.scanner.ContinuousScanItem
+import com.example.ui.components.ApkInstallLaunchResult
+import com.example.ui.components.ApkSignatureCheckResult
+import com.example.ui.components.AssinaturaIncompativelDialog
 import com.example.ui.components.AtualizacoesGitHubBottomSheet
 import com.example.ui.components.ContaFiltroSelectorCard
 import com.example.ui.components.ContasConectadasBottomSheet
@@ -77,6 +85,9 @@ import com.example.ui.components.RegistroResumoCard
 import com.example.ui.components.SkuAgrupadoCard
 import com.example.ui.components.UpdateAvailableBanner
 import com.example.ui.components.UpdateAvailableDialog
+import com.example.ui.components.diagnosticarAssinaturaApk
+import com.example.ui.components.instalarApkLocal
+import com.example.ui.components.verificaAssinaturaApk
 import com.example.ui.screens.ContasConectadasContent
 import com.example.ui.screens.GerenciarSetoresContent
 import com.example.ui.screens.ProdutoDetalheSheet
@@ -92,6 +103,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -2383,5 +2395,290 @@ class ExampleRobolectricTest {
         assertTrue(dismissed)
         assertEquals(false, submitted)
     }
+
+    @Test
+    fun palletScannerDialog_telaCompactaEFonteAmpliada_mantemBotaoDeCapturaTotalmenteVisivel() {
+        RuntimeEnvironment.setQualifiers("w320dp-h520dp")
+        val barcode = ParsedGs1Barcode(
+            rawValue = "00378989431633758378",
+            displayCode = "(00)378989431633758378",
+            sscc = "378989431633758378",
+            referencia = "2600040",
+            lote = "LO6-272",
+            quantidade = 6300L,
+        )
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 1.4f),
+            ) {
+                TurnoLogTheme {
+                    PalletScannerDialog(
+                        selectedTab = TipoMovimentacao.SAIDA,
+                        onSelectTab = {},
+                        isScanning = false,
+                        scanError = "Falha temporária de rede ao enviar a folha para análise.",
+                        continuousModeEnabled = true,
+                        onToggleContinuousMode = {},
+                        continuousQueueCount = 2,
+                        lastContinuousFeedback = "Adicionado à fila: SKU 2600040 (6.300 un)",
+                        onOpenContinuousReview = {},
+                        initialDetectedBarcode = barcode,
+                        onClearError = {},
+                        onBitmapCaptured = { _, _ -> },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        val rootBounds = composeTestRule.onNodeWithTag("pallet_scanner_dialog")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val captureBounds = composeTestRule.onNodeWithTag("capturar_folha_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val galleryBounds = composeTestRule.onNodeWithTag("scanner_galeria_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val reviewBounds = composeTestRule.onNodeWithTag("concluir_escaneamento_continuo_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+
+        assertTrue(captureBounds.top >= rootBounds.top - 1f)
+        assertTrue(captureBounds.bottom <= rootBounds.bottom + 1f)
+        assertTrue(captureBounds.height >= 48f)
+        assertTrue(galleryBounds.bottom <= rootBounds.bottom + 1f)
+        assertTrue(galleryBounds.right <= captureBounds.left + 1f)
+        assertTrue(reviewBounds.bottom <= rootBounds.bottom + 1f)
+    }
+
+    @Test
+    fun palletScannerDialog_modoPaisagemUltraCompacto_mantemControlesSemCorteOuSobreposicao() {
+        RuntimeEnvironment.setQualifiers("w640dp-h360dp-land")
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                PalletScannerDialog(
+                    selectedTab = TipoMovimentacao.RETORNO,
+                    onSelectTab = {},
+                    isScanning = false,
+                    scanError = "Erro ao processar folha capturada.",
+                    continuousModeEnabled = true,
+                    onToggleContinuousMode = {},
+                    continuousQueueCount = 3,
+                    lastContinuousFeedback = "Adicionado à fila: SKU 2600040",
+                    onOpenContinuousReview = {},
+                    onClearError = {},
+                    onBitmapCaptured = { _, _ -> },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        val rootBounds = composeTestRule.onNodeWithTag("pallet_scanner_dialog")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val leftPaneBounds = composeTestRule.onNodeWithTag("scanner_landscape_left_pane")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val rightPaneBounds = composeTestRule.onNodeWithTag("scanner_landscape_right_pane")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val captureBounds = composeTestRule.onNodeWithTag("capturar_folha_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val galleryBounds = composeTestRule.onNodeWithTag("scanner_galeria_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val reviewBounds = composeTestRule.onNodeWithTag("concluir_escaneamento_continuo_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+
+        // Quadrado/visão na esquerda, painel de controles na direita
+        assertTrue(leftPaneBounds.right <= rightPaneBounds.left + 1f)
+        // Galeria em modo paisagem vira apenas ícone (sem texto "Galeria")
+        composeTestRule.onNodeWithText("Galeria").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Selecionar foto da galeria").assertIsDisplayed()
+
+        // Botões ficam no painel da direita, dentro da tela e sem sobreposição
+        assertTrue(galleryBounds.left >= rightPaneBounds.left - 1f)
+        assertTrue(captureBounds.left >= rightPaneBounds.left - 1f)
+        assertTrue(reviewBounds.left >= rightPaneBounds.left - 1f)
+        assertTrue(galleryBounds.right <= captureBounds.left + 1f)
+        assertTrue(captureBounds.bottom <= reviewBounds.top + 1f)
+        assertTrue(captureBounds.top >= rootBounds.top - 1f)
+        assertTrue(captureBounds.bottom <= rootBounds.bottom + 1f)
+        assertTrue(galleryBounds.bottom <= rootBounds.bottom + 1f)
+        assertTrue(reviewBounds.bottom <= rootBounds.bottom + 1f)
+    }
+
+    @Test
+    fun movimentacaoFormBody_larguraEstreitaComDetalhes_empilhaCamposESalvarFicaAcessivel() {
+        val draft = Movimentacao(
+            tipo = TipoMovimentacao.SAIDA.code,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            numeroPaletes = 1L,
+            numeroOrdem = "18",
+            dataFabricacao = "10/12/2026",
+            horaCriacao = "08:30",
+            materiaPrima = "ATUM",
+            numeroPrensa = "P-02",
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier
+                        .width(300.dp)
+                        .height(540.dp),
+                ) {
+                    MovimentacaoFormBody(
+                        tipo = TipoMovimentacao.SAIDA,
+                        catalogoProdutos = emptyList(),
+                        lotesExistentes = emptyList(),
+                        scannedDraft = draft,
+                        isSubmitting = false,
+                        serverError = null,
+                        onDismiss = {},
+                        onSubmit = { _, _, _, _, _, _, _ -> },
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_hora_criacao")
+            .performScrollTo()
+            .assertIsDisplayed()
+        val dataBounds = composeTestRule.onNodeWithTag("input_data_fabricacao")
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val horaBounds = composeTestRule.onNodeWithTag("input_hora_criacao")
+            .fetchSemanticsNode()
+            .boundsInRoot
+
+        assertTrue(horaBounds.top >= dataBounds.bottom - 1f)
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsEnabled()
+    }
+
+    @Test
+    fun instalarApkLocal_retornaResultadoEspecificoParaAssinaturaDiferenteOutroPacoteOuArquivoInvalido() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempApk = File(context.cacheDir, "test_update_check.apk").apply {
+            writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+        }
+
+        try {
+            // Arquivo inválido real sem assinatura -> false sem lançar exceção
+            assertEquals(false, verificaAssinaturaApk(context, tempApk))
+
+            val mismatchResult = instalarApkLocal(
+                context = context,
+                apkFile = tempApk,
+                signatureChecker = { _, _ ->
+                    ApkSignatureCheckResult.CertificateMismatch(
+                        installedSha256 = "AA:BB:CC:11",
+                        archiveSha256 = "DD:EE:FF:22",
+                    )
+                },
+            )
+            assertTrue(mismatchResult is ApkInstallLaunchResult.CertificateMismatch)
+            val certMismatch = mismatchResult as ApkInstallLaunchResult.CertificateMismatch
+            assertEquals("AA:BB:CC:11", certMismatch.installedSha256)
+            assertEquals("DD:EE:FF:22", certMismatch.archiveSha256)
+            assertEquals(tempApk.absolutePath, certMismatch.apkFile.absolutePath)
+
+            val packageMismatch = instalarApkLocal(
+                context = context,
+                apkFile = tempApk,
+                signatureChecker = { _, _ -> ApkSignatureCheckResult.PackageMismatch("com.outro.app") },
+            )
+            assertTrue(packageMismatch is ApkInstallLaunchResult.Error)
+            assertTrue((packageMismatch as ApkInstallLaunchResult.Error).message.contains("com.outro.app"))
+
+            val unreadableArchive = instalarApkLocal(
+                context = context,
+                apkFile = tempApk,
+                signatureChecker = { _, _ -> ApkSignatureCheckResult.UnreadableArchive },
+            )
+            assertTrue(unreadableArchive is ApkInstallLaunchResult.Error)
+            assertTrue((unreadableArchive as ApkInstallLaunchResult.Error).message.contains("corrompido"))
+
+            val matched = instalarApkLocal(
+                context = context,
+                apkFile = tempApk,
+                signatureChecker = { _, _ -> ApkSignatureCheckResult.Matched },
+            )
+            assertTrue(
+                matched is ApkInstallLaunchResult.NeedsUnknownSourcesPermission ||
+                    matched is ApkInstallLaunchResult.Launched
+            )
+        } finally {
+            tempApk.delete()
+        }
+    }
+
+    @Test
+    fun assinaturaIncompativelDialog_exibeCertificadosEAcionaSalvarOuFechar() {
+        var salvarClicked = false
+        var dismissClicked = false
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                AssinaturaIncompativelDialog(
+                    apkFileName = "CrusoeFoods-1.2.2-release.apk",
+                    installedSha256 = "11:22:33:44:55:66",
+                    archiveSha256 = "AA:BB:CC:DD:EE:FF",
+                    onSalvarApkClick = { salvarClicked = true },
+                    onDismiss = { dismissClicked = true },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("assinatura_incompativel_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Assinatura do APK diferente").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("certificado_instalado_sha256")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("certificado_baixado_sha256")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("11:22:33:44:55:66").assertIsDisplayed()
+        composeTestRule.onNodeWithText("AA:BB:CC:DD:EE:FF").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("salvar_apk_incompativel_button").performClick()
+        assertTrue(salvarClicked)
+
+        composeTestRule.onNodeWithTag("fechar_assinatura_incompativel_button").performClick()
+        assertTrue(dismissClicked)
+    }
 }
+
 

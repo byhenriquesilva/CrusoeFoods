@@ -49,20 +49,29 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
@@ -92,10 +101,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -161,6 +172,7 @@ private const val TAG = "PalletScannerDialog"
 private const val INSTANT_PREVIEW_FALLBACK_DELAY_MS = 900L
 private const val LIVE_BARCODE_THROTTLE_MS = 160L
 
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PalletScannerDialog(
     selectedTab: TipoMovimentacao,
@@ -199,8 +211,8 @@ fun PalletScannerDialog(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var permissionRequestedOnce by remember { mutableStateOf(false) }
-    var flashEnabled by remember { mutableStateOf(false) }
+    var permissionRequestedOnce by rememberSaveable { mutableStateOf(false) }
+    var flashEnabled by rememberSaveable { mutableStateOf(false) }
     var cameraAvailable by remember { mutableStateOf(true) }
     var cameraInitError by remember { mutableStateOf<String?>(null) }
     var capturedPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -418,6 +430,7 @@ fun PalletScannerDialog(
         onDismissRequest = { requestCloseScanner() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = !isBusy,
             dismissOnClickOutside = false,
         ),
@@ -459,588 +472,710 @@ fun PalletScannerDialog(
             )
         }
 
-        Box(
+        val performPhotoCapture: () -> Unit = {
+            if (!isBusy) {
+                val capture = imageCaptureRef
+                if (hasCameraPermission && cameraAvailable && capture != null) {
+                    clearAllScanErrors()
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val instantSnapshot = runCatching { previewViewRef?.bitmap }
+                        .getOrNull()
+                        ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                    if (instantSnapshot != null) {
+                        capturedPreviewBitmap = instantSnapshot
+                    }
+                    isCapturingPhoto = true
+                    scope.launch {
+                        shutterFlashAlpha.snapTo(0.75f)
+                        shutterFlashAlpha.animateTo(
+                            0f,
+                            animationSpec = tween(durationMillis = 180),
+                        )
+                    }
+
+                    val dispatched = AtomicBoolean(false)
+                    val fallbackJob = scope.launch {
+                        delay(INSTANT_PREVIEW_FALLBACK_DELAY_MS)
+                        if (
+                            instantSnapshot != null &&
+                            instantSnapshot.width >= 480 &&
+                            instantSnapshot.height >= 480 &&
+                            dispatched.compareAndSet(false, true)
+                        ) {
+                            val scaled = withContext(Dispatchers.Default) {
+                                prepareBitmapForAnalysis(instantSnapshot)
+                            }
+                            onBitmapCaptured(scaled, detectedBarcode)
+                            isCapturingPhoto = false
+                        }
+                    }
+
+                    capturePalletPhoto(
+                        context = context,
+                        imageCapture = capture,
+                        onCaptured = { bmp ->
+                            fallbackJob.cancel()
+                            if (dispatched.compareAndSet(false, true)) {
+                                capturedPreviewBitmap = bmp
+                                onBitmapCaptured(bmp, detectedBarcode)
+                                isCapturingPhoto = false
+                            } else if (bmp !== instantSnapshot && !bmp.isRecycled) {
+                                bmp.recycle()
+                            }
+                        },
+                        onError = { err ->
+                            fallbackJob.cancel()
+                            if (
+                                instantSnapshot != null &&
+                                instantSnapshot.width >= 480 &&
+                                instantSnapshot.height >= 480 &&
+                                dispatched.compareAndSet(false, true)
+                            ) {
+                                scope.launch {
+                                    val scaled = withContext(Dispatchers.Default) {
+                                        prepareBitmapForAnalysis(instantSnapshot)
+                                    }
+                                    onBitmapCaptured(scaled, detectedBarcode)
+                                    isCapturingPhoto = false
+                                }
+                            } else if (dispatched.compareAndSet(false, true)) {
+                                isCapturingPhoto = false
+                                capturedPreviewBitmap = null
+                                Log.e(TAG, "Capture error", err)
+                                launchSystemCamera()
+                            }
+                        },
+                    )
+                } else {
+                    launchSystemCamera()
+                }
+            }
+        }
+
+        val cameraSurfaceContent = remember {
+            movableContentOf {
+                val previewBmp = capturedPreviewBitmap
+                if (previewBmp != null) {
+                    Image(
+                        bitmap = previewBmp.asImageBitmap(),
+                        contentDescription = "Folha capturada",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (hasCameraPermission && cameraAvailable) {
+                    CameraXPreviewLayer(
+                        flashEnabled = flashEnabled,
+                        onBarcodeDetected = { parsed ->
+                            if (isBusyState) return@CameraXPreviewLayer
+                            val previousKey = detectedBarcode?.sscc?.ifBlank { detectedBarcode?.displayCode }
+                            val nextKey = parsed.sscc.ifBlank { parsed.displayCode }
+                            val isNew = nextKey.isNotBlank() && nextKey != previousKey
+                            if (isNew || detectedBarcode == null) {
+                                detectedBarcode = OfflineMlKitScanner.mergeBarcodeCandidates(
+                                    primary = parsed,
+                                    secondary = detectedBarcode,
+                                )
+                                if (isNew) {
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            }
+                        },
+                        onCameraReady = { cam, capture, pv ->
+                            cameraControlRef = cam
+                            imageCaptureRef = capture
+                            previewViewRef = pv
+                            cameraAvailable = true
+                            cameraInitError = null
+                        },
+                        onCameraError = { errMsg ->
+                            cameraAvailable = false
+                            cameraInitError = errMsg
+                        },
+                    )
+                }
+            }
+        }
+
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xFF0B1018))
                 .testTag("pallet_scanner_dialog"),
         ) {
-            val previewBmp = capturedPreviewBitmap
-            if (previewBmp != null) {
-                Image(
-                    bitmap = previewBmp.asImageBitmap(),
-                    contentDescription = "Folha capturada",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else if (hasCameraPermission && cameraAvailable) {
-                CameraXPreviewLayer(
-                    flashEnabled = flashEnabled,
-                    onBarcodeDetected = { parsed ->
-                        if (isBusyState) return@CameraXPreviewLayer
-                        val previousKey = detectedBarcode?.sscc?.ifBlank { detectedBarcode?.displayCode }
-                        val nextKey = parsed.sscc.ifBlank { parsed.displayCode }
-                        val isNew = nextKey.isNotBlank() && nextKey != previousKey
-                        if (isNew || detectedBarcode == null) {
-                            detectedBarcode = OfflineMlKitScanner.mergeBarcodeCandidates(
-                                primary = parsed,
-                                secondary = detectedBarcode,
-                            )
-                            if (isNew) {
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
-                        }
-                    },
-                    onCameraReady = { cam, capture, pv ->
-                        cameraControlRef = cam
-                        imageCaptureRef = capture
-                        previewViewRef = pv
-                        cameraAvailable = true
-                        cameraInitError = null
-                    },
-                    onCameraError = { errMsg ->
-                        cameraAvailable = false
-                        cameraInitError = errMsg
-                    },
-                )
-                ScannerViewfinderOverlay(accentColor = accentColor)
-            } else {
-                PermissionOrFallbackCard(
-                    hasPermission = hasCameraPermission,
-                    cameraError = cameraInitError,
-                    onRequestPermission = {
-                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                    },
-                    onPickFromGallery = { launchGalleryPicker() },
-                    onOpenSystemCamera = { launchSystemCamera() },
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(24.dp),
-                )
-            }
+            val availableHeight = maxHeight
+            val availableWidth = maxWidth
+            val isLandscape = availableWidth > availableHeight
+            val isCompactHeight = availableHeight < 660.dp
+            val isVeryCompactHeight = availableHeight < 520.dp
+            val isUltraCompactHeight = availableHeight < 430.dp
+            val isNarrowWidth = availableWidth < 360.dp
 
-            // Top bar overlay
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .background(Color.Black.copy(alpha = 0.58f))
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            if (isLandscape) {
+                val rightPanelWidth = (availableWidth * 0.40f).coerceIn(248.dp, 340.dp)
+                val landscapeCaptureSize = if (availableHeight < 400.dp) 58.dp else 66.dp
+                val landscapeCaptureIconSize = if (availableHeight < 400.dp) 24.dp else 28.dp
+
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing),
                 ) {
-                    IconButton(
-                        onClick = { requestCloseScanner() },
-                        enabled = !isBusy,
-                        modifier = Modifier.testTag("fechar_scanner_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Fechar scanner",
-                            tint = Color.White,
-                        )
-                    }
-
-                    Column(
+                    // Left: Framing square kept strictly proportional (1:1) with zero deformation
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .fillMaxHeight()
+                            .testTag("scanner_landscape_left_pane"),
                     ) {
-                        Text(
-                            text = "Escanear",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = Color.White,
-                        )
-                        if (!isOnline) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.testTag("scanner_offline_badge"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudOff,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFBBF24),
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = "Modo Offline • SSCC e OCR local",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFFDE68A),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+                        cameraSurfaceContent()
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        val continuousTint by animateColorAsState(
-                            targetValue = if (continuousModeEnabled) accentColor else Color.White,
-                            animationSpec = tween(durationMillis = 220),
-                            label = "continuous_tint",
-                        )
-                        val continuousBgColor by animateColorAsState(
-                            targetValue = if (continuousModeEnabled) {
-                                accentColor.copy(alpha = 0.22f)
+                        val previewBmp = capturedPreviewBitmap
+                        if (previewBmp == null) {
+                            if (hasCameraPermission && cameraAvailable) {
+                                ScannerViewfinderOverlay(
+                                    accentColor = accentColor,
+                                    isLandscape = true,
+                                )
                             } else {
-                                Color.White.copy(alpha = 0.08f)
-                            },
-                            animationSpec = tween(durationMillis = 220),
-                            label = "continuous_bg",
-                        )
-                        val continuousScale by animateFloatAsState(
-                            targetValue = if (continuousModeEnabled) 1.08f else 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
-                            label = "continuous_scale",
-                        )
-                        val continuousRotation by animateFloatAsState(
-                            targetValue = if (continuousModeEnabled) 180f else 0f,
-                            animationSpec = tween(durationMillis = 320),
-                            label = "continuous_rotation",
-                        )
-                        val continuousSlashAlpha by animateFloatAsState(
-                            targetValue = if (continuousModeEnabled) 0f else 1f,
-                            animationSpec = tween(durationMillis = 200),
-                            label = "continuous_slash",
-                        )
-
-                        IconButton(
-                            onClick = { if (!isBusy) onToggleContinuousMode(!continuousModeEnabled) },
-                            enabled = !isBusy,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .background(continuousBgColor, CircleShape)
-                                .semantics {
-                                    role = Role.Switch
-                                    toggleableState = if (continuousModeEnabled) {
-                                        ToggleableState.On
-                                    } else {
-                                        ToggleableState.Off
-                                    }
-                                }
-                                .testTag("scanner_modo_continuo_switch"),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .graphicsLayer {
-                                        scaleX = continuousScale
-                                        scaleY = continuousScale
-                                    }
-                                    .drawWithContent {
-                                        drawContent()
-                                        if (continuousSlashAlpha > 0.01f) {
-                                            val inset = size.minDimension * 0.16f
-                                            val start = Offset(inset, inset)
-                                            val end = Offset(size.width - inset, size.height - inset)
-                                            drawLine(
-                                                color = Color(0xFF0B1018).copy(alpha = 0.85f * continuousSlashAlpha),
-                                                start = start,
-                                                end = end,
-                                                strokeWidth = 4.2.dp.toPx(),
-                                                cap = StrokeCap.Round,
-                                            )
-                                            drawLine(
-                                                color = Color.White.copy(alpha = continuousSlashAlpha),
-                                                start = start,
-                                                end = end,
-                                                strokeWidth = 2.dp.toPx(),
-                                                cap = StrokeCap.Round,
-                                            )
-                                        }
-                                    },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Autorenew,
-                                    contentDescription = if (continuousModeEnabled) {
-                                        "Modo contínuo ativado"
-                                    } else {
-                                        "Modo contínuo desativado"
-                                    },
-                                    tint = continuousTint,
+                                Box(
                                     modifier = Modifier
-                                        .size(24.dp)
-                                        .graphicsLayer { rotationZ = continuousRotation },
-                                )
-                            }
-                        }
-
-                        if (hasCameraPermission && cameraAvailable && cameraControlRef?.cameraInfo?.hasFlashUnit() == true) {
-                            val flashTint by animateColorAsState(
-                                targetValue = if (flashEnabled) Color(0xFFFACC15) else Color.White,
-                                animationSpec = tween(durationMillis = 220),
-                                label = "flash_tint",
-                            )
-                            val flashBgColor by animateColorAsState(
-                                targetValue = if (flashEnabled) {
-                                    Color(0xFFFACC15).copy(alpha = 0.22f)
-                                } else {
-                                    Color.White.copy(alpha = 0.08f)
-                                },
-                                animationSpec = tween(durationMillis = 220),
-                                label = "flash_bg",
-                            )
-                            val flashScale by animateFloatAsState(
-                                targetValue = if (flashEnabled) 1.08f else 1f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium,
-                                ),
-                                label = "flash_scale",
-                            )
-
-                            IconButton(
-                                onClick = {
-                                    flashEnabled = !flashEnabled
-                                    cameraControlRef?.cameraControl?.enableTorch(flashEnabled)
-                                },
-                                enabled = !isBusy,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .background(flashBgColor, CircleShape)
-                                    .testTag("scanner_flash_button"),
-                            ) {
-                                AnimatedContent(
-                                    targetState = flashEnabled,
-                                    transitionSpec = {
-                                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)))
-                                            .togetherWith(fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)))
-                                    },
-                                    label = "flash_icon_anim",
-                                ) { active ->
-                                    Icon(
-                                        imageVector = if (active) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                                        contentDescription = if (active) "Desligar flash" else "Ligar flash",
-                                        tint = flashTint,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .graphicsLayer {
-                                                scaleX = flashScale
-                                                scaleY = flashScale
-                                            },
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    PermissionOrFallbackCard(
+                                        hasPermission = hasCameraPermission,
+                                        cameraError = cameraInitError,
+                                        onRequestPermission = {
+                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        },
+                                        onPickFromGallery = { launchGalleryPicker() },
+                                        onOpenSystemCamera = { launchSystemCamera() },
+                                        isCompact = true,
+                                        modifier = Modifier.widthIn(max = 420.dp),
                                     )
                                 }
                             }
                         }
                     }
-                }
 
-                // Quick tab switch so user knows if pallet will be saved as Saída or Retorno
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TipoMovimentacao.entries.forEach { tipo ->
-                        val isSelected = selectedTab == tipo
-                        val chipAccent = if (tipo == TipoMovimentacao.SAIDA) {
-                            semantic.saidaAccent
-                        } else {
-                            semantic.retornoAccent
-                        }
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { if (!isBusy) onSelectTab(tipo) },
-                            label = {
-                                Text(
-                                    text = if (tipo == TipoMovimentacao.SAIDA) "Salvar em SAÍDAS" else "Salvar em RETORNOS",
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = Color.White.copy(alpha = 0.12f),
-                                labelColor = Color.White.copy(alpha = 0.85f),
-                                selectedContainerColor = chipAccent,
-                                selectedLabelColor = Color.White,
-                            ),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) chipAccent else Color.White.copy(alpha = 0.25f),
-                            ),
-                            modifier = Modifier
-                                .padding(horizontal = 4.dp)
-                                .testTag("scanner_tipo_${tipo.code}"),
-                        )
-                    }
-                }
-            }
-
-            // Bottom action bar, live barcode card & error feedback
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (!lastContinuousFeedback.isNullOrBlank() && !isBusy) {
+                    // Right: Controls, tipo chips, banners, and Capture + icon-only Gallery buttons
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                        color = Color.Black.copy(alpha = 0.86f),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("scanner_continuo_feedback_pill"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = lastContinuousFeedback,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-
-                val activeBarcode = detectedBarcode
-                if (activeBarcode != null && !isBusy) {
-                    LiveBarcodeBanner(
-                        barcode = activeBarcode,
-                        selectedTab = selectedTab,
-                        continuousModeEnabled = continuousModeEnabled,
-                        duplicateMovement = duplicateBySscc,
-                        matchedMovement = matchedKnownPallet,
-                        gs1CompletePreview = gs1CompletePreview,
-                        onQuickSave = {
-                            clearAllScanErrors()
-                            onQuickSaveFromBarcode(activeBarcode, matchedKnownPallet)
-                        },
-                        onReview = {
-                            clearAllScanErrors()
-                            onReviewFromBarcode(activeBarcode, matchedKnownPallet)
-                        },
-                        onDismissBarcode = { detectedBarcode = null },
-                    )
-                }
-
-                if (displayedScanError != null) {
-                    Surface(
-                        color = Color(0xE61E2430),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("scanner_error_banner"),
+                            .width(rightPanelWidth)
+                            .fillMaxHeight()
+                            .testTag("scanner_landscape_right_pane"),
                     ) {
                         Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = displayedScanError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.92f),
-                            )
-                            OutlinedButton(
-                                onClick = {
-                                    capturedPreviewBitmap = null
-                                    clearAllScanErrors()
-                                },
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = Color.White,
-                                ),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                                modifier = Modifier.align(Alignment.End),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text("Tentar novamente")
-                            }
-                        }
-                    }
-                }
-
-                if (!isBusy && activeBarcode == null) {
-                    Text(
-                        text = if (isOnline) {
-                            "Aponte para o código de barras SSCC ou enquadre a folha inteira"
-                        } else {
-                            "Offline: aponte para o SSCC para validar na hora ou capture a folha via OCR"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                        textAlign = TextAlign.Center,
-                    )
-                }
-
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    OutlinedButton(
-                        onClick = { launchGalleryPicker() },
-                        enabled = !isBusy,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("scanner_galeria_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PhotoLibrary,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Galeria")
-                    }
-
-                    Button(
-                        onClick = {
-                            if (isBusy) return@Button
-                            val capture = imageCaptureRef
-                            if (hasCameraPermission && cameraAvailable && capture != null) {
-                                clearAllScanErrors()
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                val instantSnapshot = runCatching { previewViewRef?.bitmap }
-                                    .getOrNull()
-                                    ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-                                if (instantSnapshot != null) {
-                                    capturedPreviewBitmap = instantSnapshot
-                                }
-                                isCapturingPhoto = true
-                                scope.launch {
-                                    shutterFlashAlpha.snapTo(0.75f)
-                                    shutterFlashAlpha.animateTo(0f, animationSpec = tween(durationMillis = 180))
+                                IconButton(
+                                    onClick = { requestCloseScanner() },
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("fechar_scanner_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Fechar scanner",
+                                        tint = Color.White,
+                                    )
                                 }
 
-                                val dispatched = AtomicBoolean(false)
-                                val fallbackJob = scope.launch {
-                                    delay(INSTANT_PREVIEW_FALLBACK_DELAY_MS)
-                                    if (
-                                        instantSnapshot != null &&
-                                        instantSnapshot.width >= 480 &&
-                                        instantSnapshot.height >= 480 &&
-                                        dispatched.compareAndSet(false, true)
-                                    ) {
-                                        val scaled = withContext(Dispatchers.Default) {
-                                            prepareBitmapForAnalysis(instantSnapshot)
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 2.dp),
+                                    horizontalAlignment = Alignment.Start,
+                                ) {
+                                    Text(
+                                        text = "Escanear",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!isOnline) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            modifier = Modifier.testTag("scanner_offline_badge"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CloudOff,
+                                                contentDescription = null,
+                                                tint = Color(0xFFFBBF24),
+                                                modifier = Modifier.size(11.dp),
+                                            )
+                                            Text(
+                                                text = "Offline",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFFDE68A),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
-                                        onBitmapCaptured(scaled, detectedBarcode)
-                                        isCapturingPhoto = false
                                     }
                                 }
 
-                                capturePalletPhoto(
-                                    context = context,
-                                    imageCapture = capture,
-                                    onCaptured = { bmp ->
-                                        fallbackJob.cancel()
-                                        if (dispatched.compareAndSet(false, true)) {
-                                            capturedPreviewBitmap = bmp
-                                            onBitmapCaptured(bmp, detectedBarcode)
-                                            isCapturingPhoto = false
-                                        } else if (bmp !== instantSnapshot && !bmp.isRecycled) {
-                                            bmp.recycle()
-                                        }
+                                ScannerModeAndFlashButtons(
+                                    accentColor = accentColor,
+                                    continuousModeEnabled = continuousModeEnabled,
+                                    onToggleContinuousMode = onToggleContinuousMode,
+                                    showFlash = hasCameraPermission &&
+                                        cameraAvailable &&
+                                        cameraControlRef?.cameraInfo?.hasFlashUnit() == true,
+                                    flashEnabled = flashEnabled,
+                                    onToggleFlash = {
+                                        flashEnabled = !flashEnabled
+                                        cameraControlRef?.cameraControl?.enableTorch(flashEnabled)
                                     },
-                                    onError = { err ->
-                                        fallbackJob.cancel()
-                                        if (
-                                            instantSnapshot != null &&
-                                            instantSnapshot.width >= 480 &&
-                                            instantSnapshot.height >= 480 &&
-                                            dispatched.compareAndSet(false, true)
-                                        ) {
-                                            scope.launch {
-                                                val scaled = withContext(Dispatchers.Default) {
-                                                    prepareBitmapForAnalysis(instantSnapshot)
-                                                }
-                                                onBitmapCaptured(scaled, detectedBarcode)
-                                                isCapturingPhoto = false
-                                            }
-                                        } else if (dispatched.compareAndSet(false, true)) {
-                                            isCapturingPhoto = false
-                                            capturedPreviewBitmap = null
-                                            Log.e(TAG, "Capture error", err)
-                                            launchSystemCamera()
-                                        }
+                                    isBusy = isBusy,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                TipoMovimentacao.entries.forEach { tipo ->
+                                    val isSelected = selectedTab == tipo
+                                    val chipAccent = if (tipo == TipoMovimentacao.SAIDA) {
+                                        semantic.saidaAccent
+                                    } else {
+                                        semantic.retornoAccent
+                                    }
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { if (!isBusy) onSelectTab(tipo) },
+                                        label = {
+                                            Text(
+                                                text = if (tipo == TipoMovimentacao.SAIDA) "SAÍDAS" else "RETORNOS",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = Color.White.copy(alpha = 0.12f),
+                                            labelColor = Color.White.copy(alpha = 0.85f),
+                                            selectedContainerColor = chipAccent,
+                                            selectedLabelColor = Color.White,
+                                        ),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isSelected) chipAccent else Color.White.copy(alpha = 0.25f),
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("scanner_tipo_${tipo.code}"),
+                                    )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                            ) {
+                                ScannerStatusAndBanners(
+                                    selectedTab = selectedTab,
+                                    continuousModeEnabled = continuousModeEnabled,
+                                    lastContinuousFeedback = lastContinuousFeedback,
+                                    activeBarcode = detectedBarcode,
+                                    duplicateBySscc = duplicateBySscc,
+                                    matchedKnownPallet = matchedKnownPallet,
+                                    gs1CompletePreview = gs1CompletePreview,
+                                    displayedScanError = displayedScanError,
+                                    isBusy = isBusy,
+                                    isOnline = isOnline,
+                                    isLandscape = true,
+                                    isVeryCompactHeight = true,
+                                    onQuickSave = { barcode, matched ->
+                                        clearAllScanErrors()
+                                        onQuickSaveFromBarcode(barcode, matched)
+                                    },
+                                    onReview = { barcode, matched ->
+                                        clearAllScanErrors()
+                                        onReviewFromBarcode(barcode, matched)
+                                    },
+                                    onDismissBarcode = { detectedBarcode = null },
+                                    onRetryAfterError = {
+                                        capturedPreviewBitmap = null
+                                        clearAllScanErrors()
                                     },
                                 )
-                            } else {
-                                launchSystemCamera()
                             }
-                        },
-                        enabled = !isBusy,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accentColor,
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier
-                            .size(72.dp)
-                            .align(Alignment.Center)
-                            .testTag("capturar_folha_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DocumentScanner,
-                            contentDescription = "Capturar folha de palete",
-                            modifier = Modifier.size(30.dp),
-                        )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            ) {
+                                ScannerGalleryButton(
+                                    iconOnly = true,
+                                    enabled = !isBusy,
+                                    isNarrowWidth = false,
+                                    isVeryCompactHeight = true,
+                                    onClick = { launchGalleryPicker() },
+                                )
+
+                                ScannerCaptureButton(
+                                    size = landscapeCaptureSize,
+                                    iconSize = landscapeCaptureIconSize,
+                                    accentColor = accentColor,
+                                    enabled = !isBusy,
+                                    onClick = performPhotoCapture,
+                                )
+                            }
+
+                            if (continuousModeEnabled || continuousQueueCount > 0) {
+                                ScannerContinuousReviewButton(
+                                    compact = true,
+                                    isBusy = isBusy,
+                                    continuousQueueCount = continuousQueueCount,
+                                    onClick = onOpenContinuousReview,
+                                )
+                            }
+                        }
                     }
                 }
+            } else {
+                cameraSurfaceContent()
 
-                if (continuousModeEnabled || continuousQueueCount > 0) {
-                    Button(
-                        onClick = onOpenContinuousReview,
-                        enabled = !isBusy && continuousQueueCount > 0,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            disabledContainerColor = Color.White.copy(alpha = 0.16f),
-                            disabledContentColor = Color.White.copy(alpha = 0.55f),
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("concluir_escaneamento_continuo_button"),
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing),
+                ) {
+                    // Top bar overlay (Portrait)
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.62f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Checklist,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (continuousQueueCount > 0) {
-                                "Concluir e Revisar ($continuousQueueCount)"
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 720.dp)
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = if (isNarrowWidth) 8.dp else 12.dp,
+                                        vertical = if (isCompactHeight) 4.dp else 8.dp,
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 4.dp else 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    IconButton(
+                                        onClick = { requestCloseScanner() },
+                                        enabled = !isBusy,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("fechar_scanner_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Fechar scanner",
+                                            tint = Color.White,
+                                        )
+                                    }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(horizontal = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            text = "Escanear",
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (!isOnline) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.testTag("scanner_offline_badge"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CloudOff,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFFBBF24),
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                                Text(
+                                                    text = "Modo Offline • SSCC e OCR local",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFFFDE68A),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    ScannerModeAndFlashButtons(
+                                        accentColor = accentColor,
+                                        continuousModeEnabled = continuousModeEnabled,
+                                        onToggleContinuousMode = onToggleContinuousMode,
+                                        showFlash = hasCameraPermission &&
+                                            cameraAvailable &&
+                                            cameraControlRef?.cameraInfo?.hasFlashUnit() == true,
+                                        flashEnabled = flashEnabled,
+                                        onToggleFlash = {
+                                            flashEnabled = !flashEnabled
+                                            cameraControlRef?.cameraControl?.enableTorch(flashEnabled)
+                                        },
+                                        isBusy = isBusy,
+                                    )
+                                }
+
+                                // Quick tab switch so user knows if pallet will be saved as Saída or Retorno
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    TipoMovimentacao.entries.forEach { tipo ->
+                                        val isSelected = selectedTab == tipo
+                                        val chipAccent = if (tipo == TipoMovimentacao.SAIDA) {
+                                            semantic.saidaAccent
+                                        } else {
+                                            semantic.retornoAccent
+                                        }
+                                        FilterChip(
+                                            selected = isSelected,
+                                            onClick = { if (!isBusy) onSelectTab(tipo) },
+                                            label = {
+                                                Text(
+                                                    text = if (tipo == TipoMovimentacao.SAIDA) "Salvar em SAÍDAS" else "Salvar em RETORNOS",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                containerColor = Color.White.copy(alpha = 0.12f),
+                                                labelColor = Color.White.copy(alpha = 0.85f),
+                                                selectedContainerColor = chipAccent,
+                                                selectedLabelColor = Color.White,
+                                            ),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) chipAccent else Color.White.copy(alpha = 0.25f),
+                                            ),
+                                            modifier = Modifier.testTag("scanner_tipo_${tipo.code}"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Middle flexible viewfinder / fallback zone
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        if (capturedPreviewBitmap == null) {
+                            if (hasCameraPermission && cameraAvailable) {
+                                ScannerViewfinderOverlay(
+                                    accentColor = accentColor,
+                                    isLandscape = false,
+                                )
                             } else {
-                                "Escaneie os paletes para revisar"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(
+                                            horizontal = if (isNarrowWidth) 12.dp else 20.dp,
+                                            vertical = 12.dp,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    PermissionOrFallbackCard(
+                                        hasPermission = hasCameraPermission,
+                                        cameraError = cameraInitError,
+                                        onRequestPermission = {
+                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        },
+                                        onPickFromGallery = { launchGalleryPicker() },
+                                        onOpenSystemCamera = { launchSystemCamera() },
+                                        isCompact = isCompactHeight,
+                                        modifier = Modifier.widthIn(max = 460.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom pinned action bar, live barcode card & error feedback
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.78f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 640.dp)
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = if (isNarrowWidth) 12.dp else 18.dp,
+                                        vertical = if (isCompactHeight) 8.dp else 12.dp,
+                                    ),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 10.dp),
+                            ) {
+                                val activeBarcode = detectedBarcode
+                                val showContinuousPill = !lastContinuousFeedback.isNullOrBlank() && !isBusy
+                                val showLiveBanner = activeBarcode != null && !isBusy
+                                val showErrorBanner = displayedScanError != null
+                                val showHelperText = !isBusy && activeBarcode == null
+
+                                if (showContinuousPill || showLiveBanner || showErrorBanner || showHelperText) {
+                                    val maxBannerHeight = when {
+                                        isUltraCompactHeight -> (availableHeight * 0.36f).coerceIn(84.dp, 150.dp)
+                                        isVeryCompactHeight -> (availableHeight - 236.dp).coerceIn(140.dp, 220.dp)
+                                        isCompactHeight -> (availableHeight - 280.dp).coerceIn(180.dp, 280.dp)
+                                        else -> (availableHeight * 0.38f).coerceIn(220.dp, 320.dp)
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = maxBannerHeight)
+                                            .verticalScroll(rememberScrollState()),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 8.dp),
+                                    ) {
+                                        ScannerStatusAndBanners(
+                                            selectedTab = selectedTab,
+                                            continuousModeEnabled = continuousModeEnabled,
+                                            lastContinuousFeedback = lastContinuousFeedback,
+                                            activeBarcode = activeBarcode,
+                                            duplicateBySscc = duplicateBySscc,
+                                            matchedKnownPallet = matchedKnownPallet,
+                                            gs1CompletePreview = gs1CompletePreview,
+                                            displayedScanError = displayedScanError,
+                                            isBusy = isBusy,
+                                            isOnline = isOnline,
+                                            isLandscape = false,
+                                            isVeryCompactHeight = isVeryCompactHeight,
+                                            onQuickSave = { barcode, matched ->
+                                                clearAllScanErrors()
+                                                onQuickSaveFromBarcode(barcode, matched)
+                                            },
+                                            onReview = { barcode, matched ->
+                                                clearAllScanErrors()
+                                                onReviewFromBarcode(barcode, matched)
+                                            },
+                                            onDismissBarcode = { detectedBarcode = null },
+                                            onRetryAfterError = {
+                                                capturedPreviewBitmap = null
+                                                clearAllScanErrors()
+                                            },
+                                        )
+                                    }
+                                }
+
+                                val captureButtonSize = when {
+                                    isVeryCompactHeight -> 54.dp
+                                    isCompactHeight -> 62.dp
+                                    else -> 72.dp
+                                }
+                                val captureIconSize = when {
+                                    isVeryCompactHeight -> 24.dp
+                                    isCompactHeight -> 26.dp
+                                    else -> 30.dp
+                                }
+                                val showInlineReviewInRow =
+                                    (continuousModeEnabled || continuousQueueCount > 0) && isUltraCompactHeight
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        ScannerGalleryButton(
+                                            iconOnly = false,
+                                            enabled = !isBusy,
+                                            isNarrowWidth = isNarrowWidth,
+                                            isVeryCompactHeight = isVeryCompactHeight,
+                                            onClick = { launchGalleryPicker() },
+                                        )
+                                    }
+
+                                    ScannerCaptureButton(
+                                        size = captureButtonSize,
+                                        iconSize = captureIconSize,
+                                        accentColor = accentColor,
+                                        enabled = !isBusy,
+                                        onClick = performPhotoCapture,
+                                    )
+
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterEnd,
+                                    ) {
+                                        if (showInlineReviewInRow) {
+                                            ScannerContinuousReviewButton(
+                                                compact = true,
+                                                isBusy = isBusy,
+                                                continuousQueueCount = continuousQueueCount,
+                                                onClick = onOpenContinuousReview,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if ((continuousModeEnabled || continuousQueueCount > 0) && !showInlineReviewInRow) {
+                                    ScannerContinuousReviewButton(
+                                        compact = false,
+                                        isBusy = isBusy,
+                                        continuousQueueCount = continuousQueueCount,
+                                        isVeryCompactHeight = isVeryCompactHeight,
+                                        onClick = onOpenContinuousReview,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1058,45 +1193,902 @@ fun PalletScannerDialog(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.56f))
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
                         .testTag("scanner_analisando_overlay"),
                     contentAlignment = Alignment.Center,
                 ) {
                     ScannerLaserSweepOverlay(accentColor = accentColor)
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(16.dp),
-                        tonalElevation = 6.dp,
-                        modifier = Modifier.padding(24.dp),
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(16.dp),
+                            tonalElevation = 6.dp,
+                            modifier = Modifier.widthIn(max = 420.dp),
                         ) {
-                            CircularProgressIndicator(color = accentColor)
-                            Text(
-                                text = if (isCapturingPhoto && !isScanning) {
-                                    "Foto capturada! Lendo folha..."
-                                } else if (!isOnline) {
-                                    "Lendo offline (Barcode + OCR)..."
-                                } else {
-                                    "Identificando dados da folha..."
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = "Extraindo referência, lote, ordem, datas, MP, SSCC e quantidade.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(color = accentColor)
+                                Text(
+                                    text = if (isCapturingPhoto && !isScanning) {
+                                        "Foto capturada! Lendo folha..."
+                                    } else if (!isOnline) {
+                                        "Lendo offline (Barcode + OCR)..."
+                                    } else {
+                                        "Identificando dados da folha..."
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = "Extraindo referência, lote, ordem, datas, MP, SSCC e quantidade.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ScannerModeAndFlashButtons(
+    accentColor: Color,
+    continuousModeEnabled: Boolean,
+    onToggleContinuousMode: (Boolean) -> Unit,
+    showFlash: Boolean,
+    flashEnabled: Boolean,
+    onToggleFlash: () -> Unit,
+    isBusy: Boolean,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        val continuousTint by animateColorAsState(
+            targetValue = if (continuousModeEnabled) accentColor else Color.White,
+            animationSpec = tween(durationMillis = 220),
+            label = "continuous_tint",
+        )
+        val continuousBgColor by animateColorAsState(
+            targetValue = if (continuousModeEnabled) {
+                accentColor.copy(alpha = 0.22f)
+            } else {
+                Color.White.copy(alpha = 0.08f)
+            },
+            animationSpec = tween(durationMillis = 220),
+            label = "continuous_bg",
+        )
+        val continuousScale by animateFloatAsState(
+            targetValue = if (continuousModeEnabled) 1.08f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+            label = "continuous_scale",
+        )
+        val continuousRotation by animateFloatAsState(
+            targetValue = if (continuousModeEnabled) 180f else 0f,
+            animationSpec = tween(durationMillis = 320),
+            label = "continuous_rotation",
+        )
+        val continuousSlashAlpha by animateFloatAsState(
+            targetValue = if (continuousModeEnabled) 0f else 1f,
+            animationSpec = tween(durationMillis = 200),
+            label = "continuous_slash",
+        )
+
+        IconButton(
+            onClick = { if (!isBusy) onToggleContinuousMode(!continuousModeEnabled) },
+            enabled = !isBusy,
+            modifier = Modifier
+                .size(48.dp)
+                .background(continuousBgColor, CircleShape)
+                .semantics {
+                    role = Role.Switch
+                    toggleableState = if (continuousModeEnabled) {
+                        ToggleableState.On
+                    } else {
+                        ToggleableState.Off
+                    }
+                }
+                .testTag("scanner_modo_continuo_switch"),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer {
+                        scaleX = continuousScale
+                        scaleY = continuousScale
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        if (continuousSlashAlpha > 0.01f) {
+                            val inset = size.minDimension * 0.16f
+                            val start = Offset(inset, inset)
+                            val end = Offset(size.width - inset, size.height - inset)
+                            drawLine(
+                                color = Color(0xFF0B1018).copy(alpha = 0.85f * continuousSlashAlpha),
+                                start = start,
+                                end = end,
+                                strokeWidth = 4.2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                            drawLine(
+                                color = Color.White.copy(alpha = continuousSlashAlpha),
+                                start = start,
+                                end = end,
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    },
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Autorenew,
+                    contentDescription = if (continuousModeEnabled) {
+                        "Modo contínuo ativado"
+                    } else {
+                        "Modo contínuo desativado"
+                    },
+                    tint = continuousTint,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer { rotationZ = continuousRotation },
+                )
+            }
+        }
+
+        if (showFlash) {
+            val flashTint by animateColorAsState(
+                targetValue = if (flashEnabled) Color(0xFFFACC15) else Color.White,
+                animationSpec = tween(durationMillis = 220),
+                label = "flash_tint",
+            )
+            val flashBgColor by animateColorAsState(
+                targetValue = if (flashEnabled) {
+                    Color(0xFFFACC15).copy(alpha = 0.22f)
+                } else {
+                    Color.White.copy(alpha = 0.08f)
+                },
+                animationSpec = tween(durationMillis = 220),
+                label = "flash_bg",
+            )
+            val flashScale by animateFloatAsState(
+                targetValue = if (flashEnabled) 1.08f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                label = "flash_scale",
+            )
+
+            IconButton(
+                onClick = onToggleFlash,
+                enabled = !isBusy,
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(flashBgColor, CircleShape)
+                    .testTag("scanner_flash_button"),
+            ) {
+                AnimatedContent(
+                    targetState = flashEnabled,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)))
+                            .togetherWith(fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)))
+                    },
+                    label = "flash_icon_anim",
+                ) { active ->
+                    Icon(
+                        imageVector = if (active) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                        contentDescription = if (active) "Desligar flash" else "Ligar flash",
+                        tint = flashTint,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .graphicsLayer {
+                                scaleX = flashScale
+                                scaleY = flashScale
+                            },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScannerStatusAndBanners(
+    selectedTab: TipoMovimentacao,
+    continuousModeEnabled: Boolean,
+    lastContinuousFeedback: String?,
+    activeBarcode: ParsedGs1Barcode?,
+    duplicateBySscc: Movimentacao?,
+    matchedKnownPallet: Movimentacao?,
+    gs1CompletePreview: ScannedPalletData?,
+    displayedScanError: String?,
+    isBusy: Boolean,
+    isOnline: Boolean,
+    isLandscape: Boolean,
+    isVeryCompactHeight: Boolean,
+    onQuickSave: (ParsedGs1Barcode, Movimentacao?) -> Unit,
+    onReview: (ParsedGs1Barcode, Movimentacao?) -> Unit,
+    onDismissBarcode: () -> Unit,
+    onRetryAfterError: () -> Unit,
+) {
+    if (!lastContinuousFeedback.isNullOrBlank() && !isBusy) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("scanner_continuo_feedback_pill"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = lastContinuousFeedback,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = if (isLandscape) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    if (activeBarcode != null && !isBusy) {
+        LiveBarcodeBanner(
+            barcode = activeBarcode,
+            selectedTab = selectedTab,
+            continuousModeEnabled = continuousModeEnabled,
+            duplicateMovement = duplicateBySscc,
+            matchedMovement = matchedKnownPallet,
+            gs1CompletePreview = gs1CompletePreview,
+            onQuickSave = { onQuickSave(activeBarcode, matchedKnownPallet) },
+            onReview = { onReview(activeBarcode, matchedKnownPallet) },
+            onDismissBarcode = onDismissBarcode,
+        )
+    }
+
+    if (displayedScanError != null) {
+        Surface(
+            color = Color(0xE61E2430),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("scanner_error_banner"),
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = displayedScanError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.92f),
+                )
+                OutlinedButton(
+                    onClick = onRetryAfterError,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color.White,
+                    ),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .align(Alignment.End),
+                ) {
+                    Text("Tentar novamente")
+                }
+            }
+        }
+    }
+
+    if (!isBusy && activeBarcode == null) {
+        Text(
+            text = when {
+                isLandscape && isOnline -> "Enquadre a folha no quadrado à esquerda ou aponte para o SSCC"
+                isLandscape -> "Offline: enquadre no quadrado à esquerda para OCR ou SSCC"
+                isOnline -> "Aponte para o código de barras SSCC ou enquadre a folha inteira"
+                else -> "Offline: aponte para o SSCC para validar na hora ou capture a folha via OCR"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.85f),
+            textAlign = TextAlign.Center,
+            maxLines = if (isVeryCompactHeight && !isLandscape) 1 else 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ScannerGalleryButton(
+    iconOnly: Boolean,
+    enabled: Boolean,
+    isNarrowWidth: Boolean,
+    isVeryCompactHeight: Boolean,
+    onClick: () -> Unit,
+) {
+    if (iconOnly) {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            shape = CircleShape,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier
+                .size(52.dp)
+                .testTag("scanner_galeria_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PhotoLibrary,
+                contentDescription = "Selecionar foto da galeria",
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+            contentPadding = PaddingValues(
+                horizontal = if (isNarrowWidth) 10.dp else 14.dp,
+                vertical = if (isVeryCompactHeight) 6.dp else 10.dp,
+            ),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("scanner_galeria_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PhotoLibrary,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Galeria",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScannerCaptureButton(
+    size: androidx.compose.ui.unit.Dp,
+    iconSize: androidx.compose.ui.unit.Dp,
+    accentColor: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        contentPadding = PaddingValues(0.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = accentColor,
+            contentColor = Color.White,
+        ),
+        modifier = Modifier
+            .size(size)
+            .testTag("capturar_folha_button"),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.DocumentScanner,
+            contentDescription = "Capturar folha de palete",
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
+private fun ScannerContinuousReviewButton(
+    compact: Boolean,
+    isBusy: Boolean,
+    continuousQueueCount: Int,
+    isVeryCompactHeight: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = !isBusy && continuousQueueCount > 0,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            disabledContainerColor = Color.White.copy(alpha = 0.16f),
+            disabledContentColor = Color.White.copy(alpha = 0.55f),
+        ),
+        shape = RoundedCornerShape(12.dp),
+        contentPadding = if (compact) {
+            PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        } else {
+            ButtonDefaults.ContentPadding
+        },
+        modifier = if (compact) {
+            Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("concluir_escaneamento_continuo_button")
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (isVeryCompactHeight) 44.dp else 48.dp)
+                .testTag("concluir_escaneamento_continuo_button")
+        },
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Checklist,
+            contentDescription = null,
+            modifier = Modifier.size(if (compact) 16.dp else 18.dp),
+        )
+        Spacer(modifier = Modifier.width(if (compact) 6.dp else 8.dp))
+        Text(
+            text = when {
+                compact && continuousQueueCount > 0 -> "Revisar ($continuousQueueCount)"
+                compact -> "Fila (0)"
+                continuousQueueCount > 0 -> "Concluir e Revisar ($continuousQueueCount)"
+                else -> "Escaneie os paletes para revisar"
+            },
+            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ScannerModeAndFlashButtons(
+    accentColor: Color,
+    continuousModeEnabled: Boolean,
+    onToggleContinuousMode: (Boolean) -> Unit,
+    showFlash: Boolean,
+    flashEnabled: Boolean,
+    onToggleFlash: () -> Unit,
+    isBusy: Boolean,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        val continuousTint by animateColorAsState(
+            targetValue = if (continuousModeEnabled) accentColor else Color.White,
+            animationSpec = tween(durationMillis = 220),
+            label = "continuous_tint",
+        )
+        val continuousBgColor by animateColorAsState(
+            targetValue = if (continuousModeEnabled) {
+                accentColor.copy(alpha = 0.22f)
+            } else {
+                Color.White.copy(alpha = 0.08f)
+            },
+            animationSpec = tween(durationMillis = 220),
+            label = "continuous_bg",
+        )
+        val continuousScale by animateFloatAsState(
+            targetValue = if (continuousModeEnabled) 1.08f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+            label = "continuous_scale",
+        )
+        val continuousRotation by animateFloatAsState(
+            targetValue = if (continuousModeEnabled) 180f else 0f,
+            animationSpec = tween(durationMillis = 320),
+            label = "continuous_rotation",
+        )
+        val continuousSlashAlpha by animateFloatAsState(
+            targetValue = if (continuousModeEnabled) 0f else 1f,
+            animationSpec = tween(durationMillis = 200),
+            label = "continuous_slash",
+        )
+
+        IconButton(
+            onClick = { if (!isBusy) onToggleContinuousMode(!continuousModeEnabled) },
+            enabled = !isBusy,
+            modifier = Modifier
+                .size(48.dp)
+                .background(continuousBgColor, CircleShape)
+                .semantics {
+                    role = Role.Switch
+                    toggleableState = if (continuousModeEnabled) {
+                        ToggleableState.On
+                    } else {
+                        ToggleableState.Off
+                    }
+                }
+                .testTag("scanner_modo_continuo_switch"),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer {
+                        scaleX = continuousScale
+                        scaleY = continuousScale
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        if (continuousSlashAlpha > 0.01f) {
+                            val inset = size.minDimension * 0.16f
+                            val start = Offset(inset, inset)
+                            val end = Offset(size.width - inset, size.height - inset)
+                            drawLine(
+                                color = Color(0xFF0B1018).copy(alpha = 0.85f * continuousSlashAlpha),
+                                start = start,
+                                end = end,
+                                strokeWidth = 4.2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                            drawLine(
+                                color = Color.White.copy(alpha = continuousSlashAlpha),
+                                start = start,
+                                end = end,
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    },
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Autorenew,
+                    contentDescription = if (continuousModeEnabled) {
+                        "Modo contínuo ativado"
+                    } else {
+                        "Modo contínuo desativado"
+                    },
+                    tint = continuousTint,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer { rotationZ = continuousRotation },
+                )
+            }
+        }
+
+        if (showFlash) {
+            val flashTint by animateColorAsState(
+                targetValue = if (flashEnabled) Color(0xFFFACC15) else Color.White,
+                animationSpec = tween(durationMillis = 220),
+                label = "flash_tint",
+            )
+            val flashBgColor by animateColorAsState(
+                targetValue = if (flashEnabled) {
+                    Color(0xFFFACC15).copy(alpha = 0.22f)
+                } else {
+                    Color.White.copy(alpha = 0.08f)
+                },
+                animationSpec = tween(durationMillis = 220),
+                label = "flash_bg",
+            )
+            val flashScale by animateFloatAsState(
+                targetValue = if (flashEnabled) 1.08f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                label = "flash_scale",
+            )
+
+            IconButton(
+                onClick = onToggleFlash,
+                enabled = !isBusy,
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(flashBgColor, CircleShape)
+                    .testTag("scanner_flash_button"),
+            ) {
+                AnimatedContent(
+                    targetState = flashEnabled,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)))
+                            .togetherWith(fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)))
+                    },
+                    label = "flash_icon_anim",
+                ) { active ->
+                    Icon(
+                        imageVector = if (active) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                        contentDescription = if (active) "Desligar flash" else "Ligar flash",
+                        tint = flashTint,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .graphicsLayer {
+                                scaleX = flashScale
+                                scaleY = flashScale
+                            },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScannerStatusAndBanners(
+    selectedTab: TipoMovimentacao,
+    continuousModeEnabled: Boolean,
+    lastContinuousFeedback: String?,
+    activeBarcode: ParsedGs1Barcode?,
+    duplicateBySscc: Movimentacao?,
+    matchedKnownPallet: Movimentacao?,
+    gs1CompletePreview: ScannedPalletData?,
+    displayedScanError: String?,
+    isBusy: Boolean,
+    isOnline: Boolean,
+    isLandscape: Boolean,
+    isVeryCompactHeight: Boolean,
+    onQuickSave: (ParsedGs1Barcode, Movimentacao?) -> Unit,
+    onReview: (ParsedGs1Barcode, Movimentacao?) -> Unit,
+    onDismissBarcode: () -> Unit,
+    onRetryAfterError: () -> Unit,
+) {
+    if (!lastContinuousFeedback.isNullOrBlank() && !isBusy) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("scanner_continuo_feedback_pill"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = lastContinuousFeedback,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = if (isLandscape) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    if (activeBarcode != null && !isBusy) {
+        LiveBarcodeBanner(
+            barcode = activeBarcode,
+            selectedTab = selectedTab,
+            continuousModeEnabled = continuousModeEnabled,
+            duplicateMovement = duplicateBySscc,
+            matchedMovement = matchedKnownPallet,
+            gs1CompletePreview = gs1CompletePreview,
+            onQuickSave = { onQuickSave(activeBarcode, matchedKnownPallet) },
+            onReview = { onReview(activeBarcode, matchedKnownPallet) },
+            onDismissBarcode = onDismissBarcode,
+        )
+    }
+
+    if (displayedScanError != null) {
+        Surface(
+            color = Color(0xE61E2430),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("scanner_error_banner"),
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = displayedScanError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.92f),
+                )
+                OutlinedButton(
+                    onClick = onRetryAfterError,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color.White,
+                    ),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .align(Alignment.End),
+                ) {
+                    Text("Tentar novamente")
+                }
+            }
+        }
+    }
+
+    if (!isBusy && activeBarcode == null) {
+        Text(
+            text = when {
+                isLandscape && isOnline -> "Enquadre a folha no quadrado à esquerda ou aponte para o SSCC"
+                isLandscape -> "Offline: enquadre no quadrado à esquerda para OCR ou SSCC"
+                isOnline -> "Aponte para o código de barras SSCC ou enquadre a folha inteira"
+                else -> "Offline: aponte para o SSCC para validar na hora ou capture a folha via OCR"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White.copy(alpha = 0.85f),
+            textAlign = TextAlign.Center,
+            maxLines = if (isVeryCompactHeight && !isLandscape) 1 else 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ScannerGalleryButton(
+    iconOnly: Boolean,
+    enabled: Boolean,
+    isNarrowWidth: Boolean,
+    isVeryCompactHeight: Boolean,
+    onClick: () -> Unit,
+) {
+    if (iconOnly) {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            shape = CircleShape,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier
+                .size(52.dp)
+                .testTag("scanner_galeria_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PhotoLibrary,
+                contentDescription = "Selecionar foto da galeria",
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = enabled,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+            contentPadding = PaddingValues(
+                horizontal = if (isNarrowWidth) 10.dp else 14.dp,
+                vertical = if (isVeryCompactHeight) 6.dp else 10.dp,
+            ),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("scanner_galeria_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PhotoLibrary,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Galeria",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScannerCaptureButton(
+    size: androidx.compose.ui.unit.Dp,
+    iconSize: androidx.compose.ui.unit.Dp,
+    accentColor: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        contentPadding = PaddingValues(0.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = accentColor,
+            contentColor = Color.White,
+        ),
+        modifier = Modifier
+            .size(size)
+            .testTag("capturar_folha_button"),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.DocumentScanner,
+            contentDescription = "Capturar folha de palete",
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
+private fun ScannerContinuousReviewButton(
+    compact: Boolean,
+    isBusy: Boolean,
+    continuousQueueCount: Int,
+    isVeryCompactHeight: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = !isBusy && continuousQueueCount > 0,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            disabledContainerColor = Color.White.copy(alpha = 0.16f),
+            disabledContentColor = Color.White.copy(alpha = 0.55f),
+        ),
+        shape = RoundedCornerShape(12.dp),
+        contentPadding = if (compact) {
+            PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        } else {
+            ButtonDefaults.ContentPadding
+        },
+        modifier = if (compact) {
+            Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("concluir_escaneamento_continuo_button")
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (isVeryCompactHeight) 44.dp else 48.dp)
+                .testTag("concluir_escaneamento_continuo_button")
+        },
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Checklist,
+            contentDescription = null,
+            modifier = Modifier.size(if (compact) 16.dp else 18.dp),
+        )
+        Spacer(modifier = Modifier.width(if (compact) 6.dp else 8.dp))
+        Text(
+            text = when {
+                compact && continuousQueueCount > 0 -> "Revisar ($continuousQueueCount)"
+                compact -> "Fila (0)"
+                continuousQueueCount > 0 -> "Concluir e Revisar ($continuousQueueCount)"
+                else -> "Escaneie os paletes para revisar"
+            },
+            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1219,29 +2211,11 @@ private fun LiveBarcodeBanner(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!continuousModeEnabled) {
-                            OutlinedButton(
-                                onClick = onReview,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("revisar_palete_sscc_button"),
-                            ) {
-                                Text("Revisar")
-                            }
-                        }
-                        Button(
-                            onClick = onQuickSave,
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .testTag("usar_palete_sscc_button"),
-                        ) {
-                            Text(if (continuousModeEnabled) "Adicionar à fila" else "Salvar agora")
-                        }
-                    }
+                    LiveBarcodeActionsRow(
+                        continuousModeEnabled = continuousModeEnabled,
+                        onReview = onReview,
+                        onQuickSave = onQuickSave,
+                    )
                 }
             }
         }
@@ -1298,29 +2272,11 @@ private fun LiveBarcodeBanner(
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!continuousModeEnabled) {
-                            OutlinedButton(
-                                onClick = onReview,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("revisar_palete_sscc_button"),
-                            ) {
-                                Text("Revisar")
-                            }
-                        }
-                        Button(
-                            onClick = onQuickSave,
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .testTag("usar_palete_sscc_button"),
-                        ) {
-                            Text(if (continuousModeEnabled) "Adicionar à fila" else "Salvar agora")
-                        }
-                    }
+                    LiveBarcodeActionsRow(
+                        continuousModeEnabled = continuousModeEnabled,
+                        onReview = onReview,
+                        onQuickSave = onQuickSave,
+                    )
                 }
             }
         }
@@ -1370,6 +2326,68 @@ private fun LiveBarcodeBanner(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveBarcodeActionsRow(
+    continuousModeEnabled: Boolean,
+    onReview: () -> Unit,
+    onQuickSave: () -> Unit,
+) {
+    val quickSaveLabel = if (continuousModeEnabled) "Adicionar à fila" else "Salvar agora"
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        if (!continuousModeEnabled && maxWidth < 290.dp) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onReview,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("revisar_palete_sscc_button"),
+                ) {
+                    Text("Revisar", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Button(
+                    onClick = onQuickSave,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("usar_palete_sscc_button"),
+                ) {
+                    Text(quickSaveLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!continuousModeEnabled) {
+                    OutlinedButton(
+                        onClick = onReview,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("revisar_palete_sscc_button"),
+                    ) {
+                        Text("Revisar", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Button(
+                    onClick = onQuickSave,
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .heightIn(min = 48.dp)
+                        .testTag("usar_palete_sscc_button"),
+                ) {
+                    Text(quickSaveLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1536,17 +2554,44 @@ private fun CameraXPreviewLayer(
     )
 }
 
+internal fun calcularDimensoesEnquadramentoScanner(
+    widthPx: Float,
+    heightPx: Float,
+    isLandscape: Boolean,
+    maxPortraitWidthPx: Float,
+    minPortraitHeightPx: Float,
+): Pair<Float, Float> {
+    if (isLandscape) {
+        val side = minOf(widthPx * 0.86f, heightPx * 0.86f)
+            .coerceAtLeast(minOf(widthPx, heightPx) * 0.5f)
+        return side to side
+    }
+    val boxWidth = (widthPx * 0.86f).coerceAtMost(maxPortraitWidthPx)
+    val minBoxHeight = minOf(heightPx * 0.88f, minPortraitHeightPx)
+    val boxHeight = (heightPx * 0.72f).coerceIn(minBoxHeight, heightPx * 0.88f)
+    return boxWidth to boxHeight
+}
+
 @Composable
-private fun ScannerViewfinderOverlay(accentColor: Color) {
+private fun ScannerViewfinderOverlay(
+    accentColor: Color,
+    isLandscape: Boolean,
+) {
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .testTag("scanner_viewfinder_overlay"),
     ) {
-        val boxWidth = size.width * 0.86f
-        val boxHeight = size.height * 0.44f
+        val (boxWidth, boxHeight) = calcularDimensoesEnquadramentoScanner(
+            widthPx = size.width,
+            heightPx = size.height,
+            isLandscape = isLandscape,
+            maxPortraitWidthPx = 520.dp.toPx(),
+            minPortraitHeightPx = 88.dp.toPx(),
+        )
         val left = (size.width - boxWidth) / 2f
-        val top = (size.height - boxHeight) / 2f - 16.dp.toPx()
+        val top = (size.height - boxHeight) / 2f
 
         drawRect(color = Color.Black.copy(alpha = 0.45f))
         drawRoundRect(
@@ -1573,6 +2618,7 @@ private fun PermissionOrFallbackCard(
     onRequestPermission: () -> Unit,
     onPickFromGallery: () -> Unit,
     onOpenSystemCamera: () -> Unit,
+    isCompact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -1581,15 +2627,15 @@ private fun PermissionOrFallbackCard(
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.padding(if (isCompact) 16.dp else 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 12.dp),
         ) {
             Icon(
                 imageVector = Icons.Filled.DocumentScanner,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(if (isCompact) 36.dp else 44.dp),
             )
             Text(
                 text = if (!hasPermission) {
@@ -1613,21 +2659,27 @@ private fun PermissionOrFallbackCard(
             if (!hasPermission) {
                 Button(
                     onClick = onRequestPermission,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                 ) {
                     Text("Permitir câmera")
                 }
             } else {
                 Button(
                     onClick = onOpenSystemCamera,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                 ) {
                     Text("Abrir câmera do aparelho")
                 }
             }
             OutlinedButton(
                 onClick = onPickFromGallery,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
             ) {
                 Text("Escolher foto da galeria")
             }

@@ -14,13 +14,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -128,12 +129,15 @@ fun AuthScreen(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Graphite950)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
+        val isCompactHeight = maxHeight < 600.dp
+        val isNarrowWidth = maxWidth < 360.dp
+
         AnimatedVisibility(
             visible = contentVisible,
             enter = fadeIn() + slideInVertically(initialOffsetY = { it / 16 }),
@@ -146,9 +150,12 @@ fun AuthScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                    .padding(
+                        horizontal = if (isNarrowWidth) 16.dp else 24.dp,
+                        vertical = if (isCompactHeight) 16.dp else 32.dp,
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 16.dp else 24.dp),
             ) {
                 // Minimalist custom geometric emblem + Title + Tagline
                 Column(
@@ -231,6 +238,7 @@ fun AuthScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clickable {
                                     val next = !rememberAccess
                                     rememberAccess = next
@@ -305,7 +313,7 @@ fun AuthScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .heightIn(min = 52.dp)
                                 .graphicsLayer {
                                     scaleX = buttonScale
                                     scaleY = buttonScale

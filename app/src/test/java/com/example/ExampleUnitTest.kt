@@ -56,6 +56,8 @@ import com.example.data.update.compareSemanticVersions
 import com.example.data.update.formatFileSizePtBr
 import com.example.data.update.isTrustedDownloadUrl
 import com.example.data.update.parseGitHubRepoSlug
+import com.example.ui.components.calcularDimensoesEnquadramentoScanner
+import com.example.ui.components.calcularDimensoesEnquadramentoScanner
 import com.example.ui.components.formatIsoDateToBr
 import com.example.ui.components.utcMillisToIsoDate
 import com.google.firebase.Timestamp
@@ -1187,6 +1189,29 @@ class ExampleUnitTest {
         assertTrue(isReadableMovimentacaoDocumentId("pal_key_SAIDA_cp-ro-170_lo6-272_ord-18_0123456789abcdef"))
         assertTrue(!isReadableMovimentacaoDocumentId("pal_key_SAIDA_0123456789abcdef0123456789abcdef"))
         assertTrue(!isReadableMovimentacaoDocumentId("fG7hJ8kL9mN0pQ1rS2tU"))
+    }
+
+    @Test
+    fun calcularDimensoesEnquadramentoScanner_emPaisagemMantemQuadradoSemDeformacao() {
+        val (wLand, hLand) = calcularDimensoesEnquadramentoScanner(
+            widthPx = 1150f,
+            heightPx = 720f,
+            isLandscape = true,
+            maxPortraitWidthPx = 1040f,
+            minPortraitHeightPx = 176f,
+        )
+        assertEquals(wLand, hLand, 0.01f)
+        assertEquals(720f * 0.86f, wLand, 0.01f)
+
+        val (wNarrowLand, hNarrowLand) = calcularDimensoesEnquadramentoScanner(
+            widthPx = 600f,
+            heightPx = 900f,
+            isLandscape = true,
+            maxPortraitWidthPx = 1040f,
+            minPortraitHeightPx = 176f,
+        )
+        assertEquals(wNarrowLand, hNarrowLand, 0.01f)
+        assertEquals(600f * 0.86f, wNarrowLand, 0.01f)
     }
 }
 
