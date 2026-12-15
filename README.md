@@ -13,8 +13,8 @@
 
 <br/>
 
-<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.2.1/CrusoeFoods.apk">
-  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20Baixar%20a%20%C3%BAltima%20vers%C3%A3o-v1.2.1%20(APK)-006D77?style=for-the-badge&logo=android&logoColor=white&labelColor=0F4C5C" alt="📥 Baixar a última versão" height="46" />
+<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.2.2/CrusoeFoods.apk">
+  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20Baixar%20a%20%C3%BAltima%20vers%C3%A3o-v1.2.2%20(APK)-006D77?style=for-the-badge&logo=android&logoColor=white&labelColor=0F4C5C" alt="📥 Baixar a última versão" height="46" />
 </a>
 
 <p>
@@ -65,8 +65,8 @@ Aplicativo Android desenvolvido para agilizar o registro diário de **Saídas** 
 
 <div align="center">
 
-<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.2.1/CrusoeFoods.apk">
-  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20BAIXAR%20CRUSOEFOODS.APK-v1.2.1-047857?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B" alt="Baixar CrusoeFoods.apk v1.2.1" height="44" />
+<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.2.2/CrusoeFoods.apk">
+  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20BAIXAR%20CRUSOEFOODS.APK-v1.2.2-047857?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B" alt="Baixar CrusoeFoods.apk v1.2.2" height="44" />
 </a>
 
 </div>
