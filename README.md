@@ -5,7 +5,7 @@
 **Controle Inteligente de Movimentação Diária de Paletes, Lotes e Estoque**
 
 <p>
-  <img src="https://img.shields.io/badge/Vers%C3%A3o-1.2.1-006D77?style=for-the-badge&logo=android&logoColor=white" alt="Versão 1.2.2" />
+  <img src="https://img.shields.io/badge/Vers%C3%A3o-1.2.2-006D77?style=for-the-badge&logo=android&logoColor=white" alt="Versão 1.2.2" />
   <img src="https://img.shields.io/badge/Android-7.0%2B_(API_24)-3DDC84?style=for-the-badge&logo=android&logoColor=black" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
