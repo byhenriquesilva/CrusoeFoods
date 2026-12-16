@@ -13,6 +13,7 @@ import com.example.data.model.Movimentacao
 import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.TipoMovimentacao
+import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -37,11 +38,11 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 private const val TAG = "PalletSheetScanner"
-private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
-private const val FALLBACK_MODEL = "gemini-4-hydrogen"
-private const val PRIMARY_TIMEOUT_MS = 12_000L
-private const val FALLBACK_TIMEOUT_MS = 25_000L
-private const val MAX_IMAGE_DIMENSION_PX = 1200
+private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 38_000L
+private const val FALLBACK_TIMEOUT_MS = 20_000L
+private const val MAX_IMAGE_DIMENSION_PX = 2048
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -81,7 +82,7 @@ data class ScannedPalletData(
         numeroPaletes = 1L,
         produtoId = matchedProduto?.id.orEmpty(),
         materiaPrima = palletDetails.materiaPrima,
-        numeroPrensa = palletDetails.numeroPrensa,
+        numeroPrensa = palletDetails.numeroPrensa.ifBlank { TurnoLogDefaults.DEFAULT_NUMERO_PRENSA },
         numeroOrdem = palletDetails.numeroOrdem,
         dataFabricacao = palletDetails.dataFabricacao,
         horaCriacao = palletDetails.horaCriacao,
@@ -89,6 +90,12 @@ data class ScannedPalletData(
         sscc = palletDetails.sscc,
         codigoBarras = palletDetails.codigoBarras,
     )
+}
+
+enum class ScanQueueStatus {
+    ANALYZING,
+    READY,
+    ERROR,
 }
 
 data class ContinuousScanItem(
@@ -100,11 +107,19 @@ data class ContinuousScanItem(
     val quantidade: Long = 0L,
     val numeroPaletes: Long = 1L,
     val produtoId: String = "",
-    val palletDetails: PalletDetails = PalletDetails(),
+    val palletDetails: PalletDetails = PalletDetails(
+        numeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
+    ),
     val matchedBySscc: Boolean = false,
+    val status: ScanQueueStatus = ScanQueueStatus.READY,
+    val analysisError: String? = null,
 ) {
+    val isAnalyzing: Boolean
+        get() = status == ScanQueueStatus.ANALYZING
+
     val isValidForSave: Boolean
-        get() = sku.isNotBlank() &&
+        get() = status == ScanQueueStatus.READY &&
+            sku.isNotBlank() &&
             descricao.isNotBlank() &&
             quantidade in TurnoLogLimits.MIN_QUANTIDADE..TurnoLogLimits.MAX_QUANTIDADE
 
@@ -121,7 +136,7 @@ data class ContinuousScanItem(
         ),
         produtoId = produtoId,
         materiaPrima = palletDetails.materiaPrima,
-        numeroPrensa = palletDetails.numeroPrensa,
+        numeroPrensa = palletDetails.numeroPrensa.ifBlank { TurnoLogDefaults.DEFAULT_NUMERO_PRENSA },
         numeroOrdem = palletDetails.numeroOrdem,
         dataFabricacao = palletDetails.dataFabricacao,
         horaCriacao = palletDetails.horaCriacao,
@@ -163,35 +178,67 @@ object HybridPalletSheetAnalyzer : PalletSheetAnalyzer {
             prepareBitmapForAnalysis(bitmap)
         }
         return try {
-            val bitmapBarcode = OfflineMlKitScanner.scanBarcodesFromBitmap(scaledBitmap)
-            val bestBarcode = OfflineMlKitScanner.mergeBarcodeCandidates(liveBarcode, bitmapBarcode)
+            val offlineSnapshot = OfflineMlKitScanner.analyzeBarcodeAndText(
+                bitmap = scaledBitmap,
+                liveBarcode = liveBarcode,
+                catalogoProdutos = catalogoProdutos,
+            )
+            val bestBarcode = offlineSnapshot.bestBarcode
+            val ocrParsed = offlineSnapshot.parsedOcr
+            val hasOcrContent = ocrParsed.referencia.isNotBlank() ||
+                ocrParsed.descricao.isNotBlank() ||
+                ocrParsed.lote.isNotBlank() ||
+                ocrParsed.quantidade > 0L ||
+                !ocrParsed.palletDetails.isEmpty
 
             if (!isOnline) {
-                return OfflineMlKitScanner.analyzePalletSheetOffline(
-                    bitmap = scaledBitmap,
-                    liveBarcode = bestBarcode,
-                    catalogoProdutos = catalogoProdutos,
-                )
+                return if (hasOcrContent) {
+                    Result.success(
+                        mergeScannedPalletSources(
+                            primary = ocrParsed,
+                            secondary = null,
+                            barcode = bestBarcode,
+                            catalogoProdutos = catalogoProdutos,
+                            defaultNumeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
+                        )
+                    )
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            "Modo offline: aponte para o código de barras SSCC ou fotografe a folha com boa iluminação."
+                        )
+                    )
+                }
             }
 
-            val cloudResult = FirebasePalletSheetAnalyzer.analyzePalletSheet(scaledBitmap)
+            val cloudResult = FirebasePalletSheetAnalyzer.analyzePalletSheet(
+                bitmap = scaledBitmap,
+                ocrTranscriptHint = offlineSnapshot.recognizedText,
+                barcodeHint = bestBarcode,
+                catalogoProdutos = catalogoProdutos,
+            )
             if (cloudResult.isSuccess) {
-                val merged = mergeScannedPalletWithHints(
-                    base = cloudResult.getOrThrow(),
+                val merged = mergeScannedPalletSources(
+                    primary = cloudResult.getOrThrow(),
+                    secondary = ocrParsed,
                     barcode = bestBarcode,
                     catalogoProdutos = catalogoProdutos,
+                    defaultNumeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
                 )
                 return Result.success(merged)
             }
 
             // Fallback cleanly to on-device OCR + barcode when cloud AI fails (e.g. unstable signal)
-            val offlineResult = OfflineMlKitScanner.analyzePalletSheetOffline(
-                bitmap = scaledBitmap,
-                liveBarcode = bestBarcode,
-                catalogoProdutos = catalogoProdutos,
-            )
-            if (offlineResult.isSuccess) {
-                offlineResult
+            if (hasOcrContent) {
+                Result.success(
+                    mergeScannedPalletSources(
+                        primary = ocrParsed,
+                        secondary = null,
+                        barcode = bestBarcode,
+                        catalogoProdutos = catalogoProdutos,
+                        defaultNumeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
+                    )
+                )
             } else {
                 cloudResult
             }
@@ -260,16 +307,29 @@ object FirebasePalletSheetAnalyzer : PalletSheetAnalyzer {
 
     private val scannerInstruction = content {
         text(
-            "Leitor de folha de palete industrial (REFERENCIA, LOTE, descrição, MP, Nº PRENSA, " +
-                "Nº ORDEN, FECHA DE FABRICACION, HORA DE CREACIÓN, PAL. MP, SSCC, CANTIDAD e código de barras). " +
-                "Extraia exatamente o texto impresso, sem inventar valores. Use string vazia quando ausente."
+            "Você é um leitor óptico industrial de altíssima precisão para etiquetas/folhas de palete " +
+                "(ex.: Crusoe Foods). A folha normalmente é dividida em várias caixas ou colunas com rótulos em espanhol/português. " +
+                "Leia TODA a imagem com atenção absoluta — mesmo textos pequenos, inclinados ou separados horizontalmente do rótulo:\n" +
+                "- referencia: código numérico/alfanumérico em REFERENCIA / REF / SKU (ex.: 2600040).\n" +
+                "- lote: código completo em LOTE / LOT (ex.: LO6-272, L12345-01); preserve hífens e letras.\n" +
+                "- descricao: nome completo do produto impresso (ex.: CP RO-170 AT SOLIDO OLEO).\n" +
+                "- quantidade: número inteiro em CANTIDAD / QUANTIDADE / QTD (remova pontos/espaços de milhar, ex.: '6.300 UN' -> 6300).\n" +
+                "- numeroOrdem: número em Nº ORDEN / N ORDEN / Nº ORDEM (geralmente ao lado de Nº PRENSA ou FECHA, ex.: 18).\n" +
+                "- materiaPrima: código após MP (ex.: LI607221).\n" +
+                "- numeroPrensa: valor após Nº PRENSA (se ausente, retorne '01').\n" +
+                "- dataFabricacao: data após FECHA DE FABRICACION (ex.: 29.09.2026).\n" +
+                "- horaCriacao: horário após HORA DE CREACIÓN (ex.: 18:38:10).\n" +
+                "- paleteMp: código após PAL. MP (ex.: 2603380-2642546-003).\n" +
+                "- sscc e codigoBarras: dígitos após SSCC ou abaixo do código de barras (00)...\n" +
+                "Se houver transcrição OCR auxiliar ou código GS1, use-os para confirmar dígitos pequenos ou borrados, mas priorize o que está visualmente impresso na imagem. " +
+                "Nunca invente valores ausentes; retorne string vazia (ou 0 em quantidade) quando um campo não existir."
         )
     }
 
-    private fun buildConfig(level: ThinkingLevel) = generationConfig {
+    private fun buildConfig(level: ThinkingLevel, maxTokens: Int = 8192) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = palletSheetSchema
-        maxOutputTokens = 4096
+        maxOutputTokens = maxTokens
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -278,7 +338,7 @@ object FirebasePalletSheetAnalyzer : PalletSheetAnalyzer {
     private val primaryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = PRIMARY_MODEL,
-            generationConfig = buildConfig(ThinkingLevel.MINIMAL),
+            generationConfig = buildConfig(ThinkingLevel.MEDIUM, maxTokens = 8192),
             systemInstruction = scannerInstruction,
         )
     }
@@ -286,19 +346,52 @@ object FirebasePalletSheetAnalyzer : PalletSheetAnalyzer {
     private val fallbackModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = FALLBACK_MODEL,
-            generationConfig = buildConfig(ThinkingLevel.LOW),
+            generationConfig = buildConfig(ThinkingLevel.MINIMAL, maxTokens = 4096),
             systemInstruction = scannerInstruction,
         )
     }
 
-    override suspend fun analyzePalletSheet(bitmap: Bitmap): Result<ScannedPalletData> {
+    override suspend fun analyzePalletSheet(bitmap: Bitmap): Result<ScannedPalletData> =
+        analyzePalletSheet(
+            bitmap = bitmap,
+            ocrTranscriptHint = "",
+            barcodeHint = null,
+            catalogoProdutos = emptyList(),
+        )
+
+    suspend fun analyzePalletSheet(
+        bitmap: Bitmap,
+        ocrTranscriptHint: String = "",
+        barcodeHint: ParsedGs1Barcode? = null,
+        catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
+    ): Result<ScannedPalletData> {
         val scaledBitmap = withContext(Dispatchers.Default) {
             prepareBitmapForAnalysis(bitmap)
         }
         return try {
+            val promptText = buildString {
+                append("Analise a folha de palete completa na imagem e extraia todos os campos em JSON.")
+                if (barcodeHint != null) {
+                    append("\nCódigo de barras detectado na imagem: ${barcodeHint.displayCode}")
+                    if (barcodeHint.sscc.isNotBlank()) append(" | SSCC=${barcodeHint.sscc}")
+                    if (barcodeHint.referencia.isNotBlank()) append(" | REF=${barcodeHint.referencia}")
+                    if (barcodeHint.lote.isNotBlank()) append(" | LOTE=${barcodeHint.lote}")
+                    if (barcodeHint.quantidade > 0L) append(" | QTD=${barcodeHint.quantidade}")
+                }
+                if (ocrTranscriptHint.isNotBlank()) {
+                    append("\nTexto bruto OCR local para conferência:\n")
+                    append(ocrTranscriptHint.take(2500))
+                }
+                if (catalogoProdutos.isNotEmpty()) {
+                    val catalogSnippet = catalogoProdutos
+                        .take(40)
+                        .joinToString("; ") { "${it.sku}=${it.nomeItem}" }
+                    append("\nCatálogo conhecido (SKU=Produto): $catalogSnippet")
+                }
+            }
             val prompt = content {
                 image(scaledBitmap)
-                text("Extraia os campos da folha de palete em JSON.")
+                text(promptText)
             }
             val parsed = runFastThenAccurate(prompt)
 
@@ -485,8 +578,8 @@ fun decodeBitmapResultFromUri(context: Context, uri: Uri): Result<Bitmap> {
                 val width = info.size.width
                 val height = info.size.height
                 val maxDim = max(width, height)
-                if (maxDim > 1280 && maxDim > 0) {
-                    val scale = 1280f / maxDim.toFloat()
+                if (maxDim > MAX_IMAGE_DIMENSION_PX && maxDim > 0) {
+                    val scale = MAX_IMAGE_DIMENSION_PX.toFloat() / maxDim.toFloat()
                     decoder.setTargetSize(
                         (width * scale).roundToInt().coerceAtLeast(1),
                         (height * scale).roundToInt().coerceAtLeast(1),
@@ -520,7 +613,7 @@ private fun decodeViaBitmapFactory(context: Context, uri: Uri): Bitmap? {
 
     val decoded = if (streamOpened && bounds.outWidth > 0 && bounds.outHeight > 0) {
         var sampleSize = 1
-        while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > 1280) {
+        while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > MAX_IMAGE_DIMENSION_PX) {
             sampleSize *= 2
         }
         val decodeOpts = BitmapFactory.Options().apply {
@@ -538,7 +631,7 @@ private fun decodeViaBitmapFactory(context: Context, uri: Uri): Bitmap? {
                 BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor)
             } else {
                 var sampleSize = 1
-                while (max(fdBounds.outWidth / sampleSize, fdBounds.outHeight / sampleSize) > 1280) {
+                while (max(fdBounds.outWidth / sampleSize, fdBounds.outHeight / sampleSize) > MAX_IMAGE_DIMENSION_PX) {
                     sampleSize *= 2
                 }
                 val decodeOpts = BitmapFactory.Options().apply {

@@ -59,29 +59,58 @@ object OfflineMlKitScanner {
         selectBestGs1Barcode(barcodes)
     }.getOrNull()
 
+    data class OfflineAnalysisSnapshot(
+        val bestBarcode: ParsedGs1Barcode?,
+        val recognizedText: String,
+        val parsedOcr: ScannedPalletData,
+    )
+
+    suspend fun recognizeTextFromBitmap(bitmap: Bitmap): String = runCatching {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        sharedTextRecognizer.process(image).awaitTask().text
+    }.getOrDefault("")
+
+    suspend fun analyzeBarcodeAndText(
+        bitmap: Bitmap,
+        liveBarcode: ParsedGs1Barcode? = null,
+        catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
+    ): OfflineAnalysisSnapshot {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val bitmapBarcode = runCatching {
+            val barcodes = sharedBarcodeScanner.process(image).awaitTask()
+            selectBestGs1Barcode(barcodes)
+        }.getOrNull()
+
+        val bestBarcode = mergeBarcodeCandidates(liveBarcode, bitmapBarcode)
+
+        val recognizedText = runCatching {
+            sharedTextRecognizer.process(image).awaitTask().text
+        }.getOrDefault("")
+
+        val parsed = parsePalletSheetFromOcrText(
+            rawText = recognizedText,
+            preDetectedBarcode = bestBarcode,
+            catalogoProdutos = catalogoProdutos,
+        )
+        return OfflineAnalysisSnapshot(
+            bestBarcode = bestBarcode,
+            recognizedText = recognizedText,
+            parsedOcr = parsed,
+        )
+    }
+
     suspend fun analyzePalletSheetOffline(
         bitmap: Bitmap,
         liveBarcode: ParsedGs1Barcode? = null,
         catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
     ): Result<ScannedPalletData> {
         return runCatching {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val bitmapBarcode = runCatching {
-                val barcodes = sharedBarcodeScanner.process(image).awaitTask()
-                selectBestGs1Barcode(barcodes)
-            }.getOrNull()
-
-            val bestBarcode = mergeBarcodeCandidates(liveBarcode, bitmapBarcode)
-
-            val recognizedText = runCatching {
-                sharedTextRecognizer.process(image).awaitTask().text
-            }.getOrDefault("")
-
-            val parsed = parsePalletSheetFromOcrText(
-                rawText = recognizedText,
-                preDetectedBarcode = bestBarcode,
+            val snapshot = analyzeBarcodeAndText(
+                bitmap = bitmap,
+                liveBarcode = liveBarcode,
                 catalogoProdutos = catalogoProdutos,
             )
+            val parsed = snapshot.parsedOcr
 
             if (parsed.referencia.isBlank() &&
                 parsed.descricao.isBlank() &&

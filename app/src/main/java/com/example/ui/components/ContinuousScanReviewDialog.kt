@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -58,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,16 +68,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.TipoMovimentacao
+import com.example.data.model.TurnoLogDefaults
 import com.example.data.scanner.ContinuousScanItem
+import com.example.data.scanner.ScanQueueStatus
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSemanticColors
 
@@ -99,29 +107,20 @@ fun ContinuousScanReviewDialog(
     ) -> Unit,
     onDeleteItem: (localId: String) -> Unit,
     onConfirmAll: () -> Unit,
+    onRetryItem: ((localId: String) -> Unit)? = null,
+    useWindowDialog: Boolean = true,
 ) {
     var itemParaEditar by remember { mutableStateOf<ContinuousScanItem?>(null) }
     val semantic = LocalSemanticColors.current
 
-    val incompletosCount = remember(items) { items.count { !it.isValidForSave } }
+    val analyzingCount = remember(items) { items.count { it.isAnalyzing } }
+    val incompletosCount = remember(items) { items.count { !it.isAnalyzing && !it.isValidForSave } }
     val totalUnidades = remember(items) { items.sumOf { it.quantidade.coerceAtLeast(0L) } }
     val totalPaletes = remember(items) { items.sumOf { it.numeroPaletes.coerceAtLeast(1L) } }
     val saidasCount = remember(items) { items.count { it.tipo == TipoMovimentacao.SAIDA } }
     val retornosCount = remember(items) { items.count { it.tipo == TipoMovimentacao.RETORNO } }
 
-    Dialog(
-        onDismissRequest = {
-            if (!isSubmitting) {
-                onNavigateBackToScanner()
-            }
-        },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
-        ),
-    ) {
+    val reviewContent: @Composable () -> Unit = {
         BackHandler(enabled = !isSubmitting) {
             if (itemParaEditar != null) {
                 itemParaEditar = null
@@ -145,6 +144,9 @@ fun ContinuousScanReviewDialog(
                             )
                             val resumoSub = buildString {
                                 append("${items.size} palete(s)")
+                                if (analyzingCount > 0) {
+                                    append(" • $analyzingCount analisando")
+                                }
                                 if (totalUnidades > 0L) {
                                     append(" • ${formatCount(totalUnidades)} un")
                                 }
@@ -218,7 +220,10 @@ fun ContinuousScanReviewDialog(
                         }
                         Button(
                             onClick = onConfirmAll,
-                            enabled = items.isNotEmpty() && incompletosCount == 0 && !isSubmitting,
+                            enabled = items.isNotEmpty() &&
+                                analyzingCount == 0 &&
+                                incompletosCount == 0 &&
+                                !isSubmitting,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -233,6 +238,17 @@ fun ContinuousScanReviewDialog(
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text("Adicionando ao registro...")
+                            } else if (analyzingCount > 0) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Aguardando análise ($analyzingCount)...",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
                             } else {
                                 Icon(
                                     imageVector = Icons.Filled.CheckCircle,
@@ -285,6 +301,35 @@ fun ContinuousScanReviewDialog(
                                     text = actionError,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                    }
+
+                    if (analyzingCount > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .testTag("revisao_continua_analisando_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "$analyzingCount folha(s) sendo lida(s) em segundo plano com alta precisão.",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             }
                         }
@@ -388,10 +433,10 @@ fun ContinuousScanReviewDialog(
                                     shape = RoundedCornerShape(14.dp),
                                     border = BorderStroke(
                                         width = 1.dp,
-                                        color = if (item.isValidForSave) {
-                                            MaterialTheme.colorScheme.outline
-                                        } else {
-                                            MaterialTheme.colorScheme.error
+                                        color = when {
+                                            item.isAnalyzing -> MaterialTheme.colorScheme.primary
+                                            item.isValidForSave -> MaterialTheme.colorScheme.outline
+                                            else -> MaterialTheme.colorScheme.error
                                         },
                                     ),
                                     modifier = Modifier
@@ -447,7 +492,41 @@ fun ContinuousScanReviewDialog(
                                                         }
                                                     }
                                                 }
-                                                if (!item.isValidForSave) {
+                                                if (item.isAnalyzing) {
+                                                    Surface(
+                                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                                        shape = RoundedCornerShape(6.dp),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                        ) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(11.dp),
+                                                                strokeWidth = 1.6.dp,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                            )
+                                                            Text(
+                                                                text = "Analisando em 2º plano...",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            )
+                                                        }
+                                                    }
+                                                } else if (item.status == ScanQueueStatus.ERROR) {
+                                                    Surface(
+                                                        color = MaterialTheme.colorScheme.errorContainer,
+                                                        shape = RoundedCornerShape(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = "Falha na leitura — revise ou tente novamente",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                        )
+                                                    }
+                                                } else if (!item.isValidForSave) {
                                                     Surface(
                                                         color = MaterialTheme.colorScheme.errorContainer,
                                                         shape = RoundedCornerShape(6.dp),
@@ -470,58 +549,99 @@ fun ContinuousScanReviewDialog(
                                             )
                                         }
 
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.Top,
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        if (item.isAnalyzing) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
-                                                Text(
-                                                    text = item.sku.ifBlank { "SKU não identificado" },
-                                                    style = MaterialTheme.typography.titleMedium.copy(
-                                                        fontFamily = JetBrainsMonoFontFamily,
-                                                        fontWeight = FontWeight.Bold,
-                                                    ),
-                                                    color = if (item.sku.isNotBlank()) {
-                                                        MaterialTheme.colorScheme.onSurface
-                                                    } else {
-                                                        MaterialTheme.colorScheme.error
-                                                    },
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(20.dp),
+                                                    strokeWidth = 2.2.dp,
+                                                    color = itemAccent,
                                                 )
-                                                Text(
-                                                    text = item.descricao.ifBlank { "Descrição ausente" },
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = if (item.descricao.isNotBlank()) {
-                                                        MaterialTheme.colorScheme.onSurface
-                                                    } else {
-                                                        MaterialTheme.colorScheme.error
-                                                    },
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Lendo folha completa com alta precisão...",
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                    Text(
+                                                        text = "Extraindo SKU, descrição, lote, quantidade, nº de ordem e SSCC.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
                                             }
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text(
-                                                    text = "${formatCount(item.quantidade)} un",
-                                                    style = MaterialTheme.typography.titleMedium.copy(
-                                                        fontFamily = JetBrainsMonoFontFamily,
-                                                        fontWeight = FontWeight.Bold,
-                                                    ),
-                                                    color = if (item.quantidade > 0L) {
-                                                        itemAccent
-                                                    } else {
-                                                        MaterialTheme.colorScheme.error
-                                                    },
-                                                )
-                                                Text(
-                                                    text = "${item.numeroPaletes} palete(s)",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
+                                        } else {
+                                            if (!item.analysisError.isNullOrBlank()) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Text(
+                                                        text = item.analysisError,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    )
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = item.sku.ifBlank { "SKU não identificado" },
+                                                        style = MaterialTheme.typography.titleMedium.copy(
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontWeight = FontWeight.Bold,
+                                                        ),
+                                                        color = if (item.sku.isNotBlank()) {
+                                                            MaterialTheme.colorScheme.onSurface
+                                                        } else {
+                                                            MaterialTheme.colorScheme.error
+                                                        },
+                                                    )
+                                                    Text(
+                                                        text = item.descricao.ifBlank { "Descrição ausente" },
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = if (item.descricao.isNotBlank()) {
+                                                            MaterialTheme.colorScheme.onSurface
+                                                        } else {
+                                                            MaterialTheme.colorScheme.error
+                                                        },
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column(horizontalAlignment = Alignment.End) {
+                                                    Text(
+                                                        text = "${formatCount(item.quantidade)} un",
+                                                        style = MaterialTheme.typography.titleMedium.copy(
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontWeight = FontWeight.Bold,
+                                                        ),
+                                                        color = if (item.quantidade > 0L) {
+                                                            itemAccent
+                                                        } else {
+                                                            MaterialTheme.colorScheme.error
+                                                        },
+                                                    )
+                                                    Text(
+                                                        text = "${item.numeroPaletes} palete(s)",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -532,6 +652,15 @@ fun ContinuousScanReviewDialog(
                                             val loteLabel = item.lote.ifBlank { "Sem lote" }
                                             Text(
                                                 text = "Lote: $loteLabel",
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            val prensaLabel = item.palletDetails.numeroPrensa
+                                                .ifBlank { TurnoLogDefaults.DEFAULT_NUMERO_PRENSA }
+                                            Text(
+                                                text = "Prensa: $prensaLabel",
                                                 style = MaterialTheme.typography.labelMedium.copy(
                                                     fontFamily = JetBrainsMonoFontFamily,
                                                 ),
@@ -591,21 +720,41 @@ fun ContinuousScanReviewDialog(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("Excluir")
                                             }
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            OutlinedButton(
-                                                onClick = { itemParaEditar = item },
-                                                enabled = !isSubmitting,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("editar_continuo_item_${item.localId}"),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Edit,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
+                                            if (item.status == ScanQueueStatus.ERROR && onRetryItem != null) {
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Editar")
+                                                OutlinedButton(
+                                                    onClick = { onRetryItem(item.localId) },
+                                                    enabled = !isSubmitting,
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("tentar_novamente_continuo_item_${item.localId}"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Refresh,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Reanalisar")
+                                                }
+                                            }
+                                            if (!item.isAnalyzing) {
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                OutlinedButton(
+                                                    onClick = { itemParaEditar = item },
+                                                    enabled = !isSubmitting,
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("editar_continuo_item_${item.localId}"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Edit,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Editar")
+                                                }
                                             }
                                         }
                                     }
@@ -697,6 +846,46 @@ fun ContinuousScanReviewDialog(
                     }
                 }
             }
+        }
+    }
+
+    if (useWindowDialog) {
+        Dialog(
+            onDismissRequest = {
+                if (!isSubmitting) {
+                    onNavigateBackToScanner()
+                }
+            },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+            ),
+        ) {
+            val dialogView = LocalView.current
+            SideEffect {
+                val window = (dialogView.parent as? DialogWindowProvider)?.window
+                if (window != null) {
+                    WindowCompat.setDecorFitsSystemWindows(window, false)
+                    window.setLayout(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                    )
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+            }
+            reviewContent()
+        }
+    } else {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            reviewContent()
         }
     }
 }

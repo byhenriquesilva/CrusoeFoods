@@ -41,7 +41,11 @@ import com.example.data.model.normalizeSscc
 import com.example.data.model.parseIsoDateParts
 import com.example.data.model.resolveNextUniqueDocId
 import com.example.data.model.sanitizeDocIdSlug
+import com.example.data.model.TurnoLogDefaults
 import com.example.data.scanner.ContinuousScanItem
+import com.example.data.scanner.ScanQueueStatus
+import com.example.data.scanner.ScannedPalletData
+import com.example.data.scanner.mergeScannedPalletSources
 import com.example.data.scanner.parseGs1Barcode
 import com.example.data.scanner.parsePalletSheetFromOcrText
 import com.example.data.export.ConsolidatedExportScope
@@ -1213,5 +1217,103 @@ class ExampleUnitTest {
         assertEquals(wNarrowLand, hNarrowLand, 0.01f)
         assertEquals(600f * 0.86f, wNarrowLand, 0.01f)
     }
+
+    @Test
+    fun parsePalletSheetFromOcrText_multicolunaExtraiReferenciaLoteQuantidadeEOrdem() {
+        val multiColumnOcr = """
+            CRUSOE FOODS LTDA
+            REFERENCIA: 2600040   LOTE: LO6-311
+            CANTIDAD: 6.300 UN    Nº ORDEN: 24
+            DESCRIPCION: CP RO-170 AT SOLIDO OLEO
+            MP: LI607221   PAL. MP: 2603380-2642546-003
+            Nº PRENSA: 03
+            FECHA DE FABRICACION: 29.09.2026   HORA DE CREACION: 18:38:10
+        """.trimIndent()
+
+        val parsed = parsePalletSheetFromOcrText(multiColumnOcr)
+        assertEquals("2600040", parsed.referencia)
+        assertEquals("LO6-311", parsed.lote)
+        assertEquals(6300L, parsed.quantidade)
+        assertEquals("24", parsed.palletDetails.numeroOrdem)
+        assertEquals("LI607221", parsed.palletDetails.materiaPrima)
+        assertEquals("2603380-2642546-003", parsed.palletDetails.paleteMp)
+        assertEquals("29.09.2026", parsed.palletDetails.dataFabricacao)
+        assertEquals("18:38:10", parsed.palletDetails.horaCriacao)
+        assertTrue(parsed.hasRequiredFields())
+    }
+
+    @Test
+    fun mergeScannedPalletSources_fundeIaOcrGs1CatalogoEPadronizaPrensa01() {
+        val aiPartial = ScannedPalletData(
+            referencia = "2600040",
+            lote = "",
+            descricao = "",
+            quantidade = 0L,
+            palletDetails = PalletDetails(
+                numeroPrensa = "02",
+                numeroOrdem = "",
+            ),
+        )
+        val ocrSecondary = ScannedPalletData(
+            referencia = "2600040",
+            lote = "LO6-272",
+            descricao = "",
+            quantidade = 6300L,
+            palletDetails = PalletDetails(
+                materiaPrima = "LI607221",
+                numeroPrensa = "03",
+                numeroOrdem = "18",
+            ),
+        )
+        val gs1 = parseGs1Barcode("(00)378989431633758378", "GS1-128")
+        val catalogo = listOf(
+            ProdutoCatalogo(id = "prod_1", sku = "2600040", nomeItem = "CP RO-170 AT SOLIDO OLEO")
+        )
+
+        val merged = mergeScannedPalletSources(
+            primary = aiPartial,
+            secondary = ocrSecondary,
+            barcode = gs1,
+            catalogoProdutos = catalogo,
+            defaultNumeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
+        )
+
+        assertEquals("2600040", merged.referencia)
+        assertEquals("CP RO-170 AT SOLIDO OLEO", merged.descricao)
+        assertEquals("LO6-272", merged.lote)
+        assertEquals(6300L, merged.quantidade)
+        assertEquals("18", merged.palletDetails.numeroOrdem)
+        assertEquals("LI607221", merged.palletDetails.materiaPrima)
+        assertEquals("01", merged.palletDetails.numeroPrensa)
+        assertEquals("378989431633758378", merged.palletDetails.sscc)
+    }
+
+    @Test
+    fun continuousScanItem_bloqueiaConfirmacaoEnquantoEstiverEmAnaliseOuComErro() {
+        val analyzing = ContinuousScanItem(
+            localId = "bg_1",
+            tipo = TipoMovimentacao.SAIDA,
+            sku = "2600040",
+            descricao = "CP RO-170 AT SOLIDO OLEO",
+            lote = "LO6-272",
+            quantidade = 6300L,
+            status = ScanQueueStatus.ANALYZING,
+        )
+        assertTrue(analyzing.isAnalyzing)
+        assertEquals(false, analyzing.isValidForSave)
+        assertEquals("01", analyzing.palletDetails.numeroPrensa)
+
+        val errored = analyzing.copy(
+            status = ScanQueueStatus.ERROR,
+            analysisError = "Falha de leitura",
+        )
+        assertEquals(false, errored.isAnalyzing)
+        assertEquals(false, errored.isValidForSave)
+
+        val ready = analyzing.copy(status = ScanQueueStatus.READY)
+        assertEquals(false, ready.isAnalyzing)
+        assertTrue(ready.isValidForSave)
+    }
 }
+
 

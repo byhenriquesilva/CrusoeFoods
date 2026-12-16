@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import com.crusoefoods.R
 import com.example.data.model.agruparMovimentacoesPorSkuELote
 import com.example.data.scanner.ContinuousScanItem
+import com.example.data.scanner.ScanQueueStatus
 import com.example.ui.components.ApkInstallLaunchResult
 import com.example.ui.components.ApkSignatureCheckResult
 import com.example.ui.components.AssinaturaIncompativelDialog
@@ -1342,6 +1343,7 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("input_materia_prima").performScrollTo().performTextInput("li607221")
+        composeTestRule.onNodeWithTag("input_numero_prensa").performScrollTo().performTextClearance()
         composeTestRule.onNodeWithTag("input_numero_prensa").performScrollTo().performTextInput("01")
         composeTestRule.onNodeWithTag("input_numero_ordem").performScrollTo().performTextInput("18")
         composeTestRule.onNodeWithTag("input_data_fabricacao").performScrollTo().performTextInput("29.09.2026")
@@ -2679,6 +2681,178 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("fechar_assinatura_incompativel_button").performClick()
         assertTrue(dismissClicked)
     }
+
+    @Test
+    fun movimentacaoFormBody_preencheNumeroPrensaFixo01EPermiteEdicao() {
+        var submittedDetails: PalletDetails? = null
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoFormBody(
+                    tipo = TipoMovimentacao.SAIDA,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = emptyList(),
+                    isSubmitting = false,
+                    serverError = null,
+                    onDismiss = {},
+                    onSubmit = { _, _, _, _, _, _, details ->
+                        submittedDetails = details
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_sku").performScrollTo().performTextInput("2600040")
+        composeTestRule.onNodeWithTag("input_descricao").performScrollTo().performTextInput("CP RO-170 AT")
+        composeTestRule.onNodeWithTag("input_lote").performScrollTo().performTextInput("LO6-272")
+        composeTestRule.onNodeWithTag("input_quantidade").performScrollTo().performTextInput("6300")
+
+        // Envia mantendo o padrão automático "01" sem abrir detalhes extras
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("01", submittedDetails?.numeroPrensa)
+
+        // Expande dados do palete e edita Nº Prensa durante a revisão
+        composeTestRule.onNodeWithTag("toggle_dados_palete_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_numero_prensa").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_numero_prensa").performTextClearance()
+        composeTestRule.onNodeWithTag("input_numero_prensa").performTextInput("03")
+
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("03", submittedDetails?.numeroPrensa)
+    }
+
+    @Test
+    fun continuousScanReviewDialog_exibeAnaliseEmSegundoPlanoEReanalisarQuandoFalha() {
+        var retriedLocalId: String? = null
+        val queue = listOf(
+            ContinuousScanItem(
+                localId = "bg_analyzing",
+                tipo = TipoMovimentacao.SAIDA,
+                status = ScanQueueStatus.ANALYZING,
+            ),
+            ContinuousScanItem(
+                localId = "bg_error",
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "2600040",
+                descricao = "",
+                quantidade = 0L,
+                status = ScanQueueStatus.ERROR,
+                analysisError = "Timeout ao ler a folha.",
+            ),
+            ContinuousScanItem(
+                localId = "bg_ready",
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "2600040",
+                descricao = "CP RO-170 AT SOLIDO OLEO",
+                lote = "LO6-272",
+                quantidade = 6300L,
+                palletDetails = PalletDetails(
+                    numeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
+                    numeroOrdem = "18",
+                ),
+                status = ScanQueueStatus.READY,
+            ),
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.ContinuousScanReviewDialog(
+                    items = queue,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = listOf("LO6-272"),
+                    isSubmitting = false,
+                    actionError = null,
+                    onNavigateBackToScanner = {},
+                    onEditItem = { _, _, _, _, _, _, _, _ -> },
+                    onDeleteItem = {},
+                    onConfirmAll = {},
+                    onRetryItem = { id -> retriedLocalId = id },
+                    useWindowDialog = false,
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("revisao_continua_analisando_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirmar_todas_leituras_button").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("continuo_review_list")
+            .performScrollToNode(hasTestTag("continuo_item_card_bg_error"))
+        composeTestRule.onNodeWithTag("tentar_novamente_continuo_item_bg_error")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals("bg_error", retriedLocalId)
+
+        composeTestRule.onNodeWithTag("continuo_review_list")
+            .performScrollToNode(hasTestTag("continuo_item_card_bg_ready"))
+        composeTestRule.onNodeWithText("Ordem: 18").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNode(
+            androidx.compose.ui.test.hasText("Prensa: 01") and
+                androidx.compose.ui.test.hasAnyAncestor(hasTestTag("continuo_item_card_bg_ready"))
+        ).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun palletScannerDialog_segundoPlanoSemBloqueioEMantemBotoesNaTela() {
+        RuntimeEnvironment.setQualifiers("w360dp-h640dp")
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                PalletScannerDialog(
+                    selectedTab = TipoMovimentacao.SAIDA,
+                    onSelectTab = {},
+                    isScanning = false,
+                    scanError = null,
+                    continuousModeEnabled = false,
+                    onToggleContinuousMode = {},
+                    continuousQueueCount = 2,
+                    backgroundAnalyzingCount = 2,
+                    allowCloseWithPendingQueue = true,
+                    useWindowDialog = false,
+                    onOpenContinuousReview = {},
+                    onClearError = {},
+                    onBitmapCaptured = { _, _ -> },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("scanner_segundo_plano_status_pill").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_analisando_overlay").assertDoesNotExist()
+
+        val rootBounds = composeTestRule.onNodeWithTag("pallet_scanner_dialog")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val captureBounds = composeTestRule.onNodeWithTag("capturar_folha_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val galleryBounds = composeTestRule.onNodeWithTag("scanner_galeria_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val reviewBounds = composeTestRule.onNodeWithTag("concluir_escaneamento_continuo_button")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .fetchSemanticsNode()
+            .boundsInRoot
+
+        assertTrue(captureBounds.top >= rootBounds.top - 1f)
+        assertTrue(captureBounds.bottom <= rootBounds.bottom + 1f)
+        assertTrue(galleryBounds.bottom <= rootBounds.bottom + 1f)
+        assertTrue(reviewBounds.bottom <= rootBounds.bottom + 1f)
+        assertTrue(captureBounds.height >= 48f)
+    }
 }
+
 
 

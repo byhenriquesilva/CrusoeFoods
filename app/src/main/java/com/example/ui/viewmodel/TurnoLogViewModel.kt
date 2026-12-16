@@ -39,6 +39,7 @@ import com.example.data.scanner.ContinuousScanItem
 import com.example.data.scanner.HybridPalletSheetAnalyzer
 import com.example.data.scanner.PalletSheetAnalyzer
 import com.example.data.scanner.ParsedGs1Barcode
+import com.example.data.scanner.ScanQueueStatus
 import com.example.data.scanner.ScannedPalletData
 import com.example.data.scanner.mergeScannedPalletWithHints
 import com.example.data.update.ApkDownloader
@@ -73,7 +74,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.Locale
 
@@ -372,6 +375,20 @@ class TurnoLogViewModel(
 
     private val _continuousScanQueue = MutableStateFlow<List<ContinuousScanItem>>(emptyList())
     val continuousScanQueue: StateFlow<List<ContinuousScanItem>> = _continuousScanQueue.asStateFlow()
+
+    private data class PendingBackgroundScan(
+        val localId: String,
+        val registroDiarioId: String,
+        val tipo: TipoMovimentacao,
+        val bitmap: Bitmap,
+        val ownsBitmapCopy: Boolean,
+        val ownerUserId: String,
+        val liveBarcode: ParsedGs1Barcode?,
+    )
+
+    private val backgroundScanSemaphore = Semaphore(2)
+    private val backgroundScanJobs = mutableMapOf<String, Job>()
+    private val pendingBackgroundScans = mutableMapOf<String, PendingBackgroundScan>()
 
     private val _exportState = MutableStateFlow<ExportUiState>(ExportUiState.Idle)
     val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
@@ -859,33 +876,39 @@ class TurnoLogViewModel(
                         return@onSuccess
                     }
 
-                    val canAutoSave = scanned.referencia.isNotBlank() &&
+                    val resolvedDetails = scanned.palletDetails.copy(
+                        numeroPrensa = scanned.palletDetails.numeroPrensa
+                            .ifBlank { TurnoLogDefaults.DEFAULT_NUMERO_PRENSA },
+                    )
+                    val resolvedScanned = scanned.copy(palletDetails = resolvedDetails)
+
+                    val canAutoSave = resolvedScanned.referencia.isNotBlank() &&
                         resolvedDesc.isNotBlank() &&
-                        scanned.quantidade in TurnoLogLimits.MIN_QUANTIDADE..TurnoLogLimits.MAX_QUANTIDADE
+                        resolvedScanned.quantidade in TurnoLogLimits.MIN_QUANTIDADE..TurnoLogLimits.MAX_QUANTIDADE
 
                     if (canAutoSave) {
                         val saveResult = repository.adicionarMovimentacao(
                             registroDiarioId = registroDiarioId,
                             tipo = tipo,
-                            sku = scanned.referencia,
+                            sku = resolvedScanned.referencia,
                             descricao = resolvedDesc,
-                            lote = scanned.lote,
-                            quantidade = scanned.quantidade,
+                            lote = resolvedScanned.lote,
+                            quantidade = resolvedScanned.quantidade,
                             numeroPaletes = 1L,
                             produtoId = matchedProduto?.id.orEmpty(),
-                            palletDetails = scanned.palletDetails,
+                            palletDetails = resolvedScanned.palletDetails,
                             ownerUserId = resolvedOwner,
                             preventDuplicatePallet = true,
                         )
                         saveResult.onSuccess { savedId ->
-                            val savedMov = scanned.toDraftMovimentacao(tipo, matchedProduto).copy(
+                            val savedMov = resolvedScanned.toDraftMovimentacao(tipo, matchedProduto).copy(
                                 id = savedId,
                                 userId = resolvedOwner,
                                 registroDiarioId = registroDiarioId,
                                 descricao = resolvedDesc,
                                 lancadoEm = com.google.firebase.Timestamp.now(),
                             )
-                            onAutoSaved(scanned.referencia, scanned.quantidade)
+                            onAutoSaved(resolvedScanned.referencia, resolvedScanned.quantidade)
                             onAutoSavedMovimentacao(savedMov)
                         }.onFailure { err ->
                             if (err is com.example.data.repository.DuplicatePalletException) {
@@ -895,12 +918,12 @@ class TurnoLogViewModel(
                                     err,
                                     "Confira os dados abaixo antes de salvar.",
                                 )
-                                onNeedsReview(scanned.toDraftMovimentacao(tipo, matchedProduto))
+                                onNeedsReview(resolvedScanned.toDraftMovimentacao(tipo, matchedProduto))
                             }
                         }
                     } else {
                         _actionError.value = null
-                        onNeedsReview(scanned.toDraftMovimentacao(tipo, matchedProduto))
+                        onNeedsReview(resolvedScanned.toDraftMovimentacao(tipo, matchedProduto))
                     }
                 }
             } finally {
@@ -1023,11 +1046,29 @@ class TurnoLogViewModel(
         }
     }
 
+    private fun releasePendingBackgroundScan(localId: String) {
+        backgroundScanJobs.remove(localId)?.cancel()
+        pendingBackgroundScans.remove(localId)?.let { pending ->
+            if (pending.ownsBitmapCopy && !pending.bitmap.isRecycled) {
+                pending.bitmap.recycle()
+            }
+        }
+    }
+
     fun limparFilaEscaneamentoContinuo() {
+        backgroundScanJobs.values.forEach { it.cancel() }
+        backgroundScanJobs.clear()
+        pendingBackgroundScans.values.forEach { pending ->
+            if (pending.ownsBitmapCopy && !pending.bitmap.isRecycled) {
+                pending.bitmap.recycle()
+            }
+        }
+        pendingBackgroundScans.clear()
         _continuousScanQueue.value = emptyList()
     }
 
     fun removerItemEscaneamentoContinuo(localId: String) {
+        releasePendingBackgroundScan(localId)
         _continuousScanQueue.update { list -> list.filterNot { it.localId == localId } }
     }
 
@@ -1041,6 +1082,10 @@ class TurnoLogViewModel(
         produtoId: String = "",
         palletDetails: PalletDetails = PalletDetails(),
     ) {
+        releasePendingBackgroundScan(localId)
+        val normalizedDetails = palletDetails.copy(
+            numeroPrensa = palletDetails.numeroPrensa.ifBlank { TurnoLogDefaults.DEFAULT_NUMERO_PRENSA },
+        ).normalized()
         _continuousScanQueue.update { list ->
             list.map { item ->
                 if (item.localId == localId) {
@@ -1054,13 +1099,232 @@ class TurnoLogViewModel(
                             TurnoLogLimits.MAX_PALETES,
                         ),
                         produtoId = produtoId,
-                        palletDetails = palletDetails.normalized(),
+                        palletDetails = normalizedDetails,
+                        status = ScanQueueStatus.READY,
+                        analysisError = null,
                     )
                 } else {
                     item
                 }
             }
         }
+    }
+
+    fun enfileirarAnaliseSegundoPlano(
+        registroDiarioId: String,
+        tipo: TipoMovimentacao,
+        bitmap: Bitmap,
+        ownerUserId: String = currentUserId,
+        movimentacoesExistentes: List<Movimentacao>? = null,
+        liveBarcode: ParsedGs1Barcode? = null,
+        onQueued: (ContinuousScanItem) -> Unit = {},
+        onFinished: (ContinuousScanItem) -> Unit = {},
+    ): String {
+        val localId = java.util.UUID.randomUUID().toString()
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
+        val copied = if (!bitmap.isRecycled) {
+            runCatching { bitmap.copy(bitmap.config ?: Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        } else {
+            null
+        }
+        val safeBitmap = copied ?: bitmap
+        val ownsCopy = copied != null
+
+        val initialHints = if (liveBarcode != null) {
+            mergeScannedPalletWithHints(
+                base = ScannedPalletData(),
+                barcode = liveBarcode,
+                catalogoProdutos = produtosCatalogo.value,
+                defaultNumeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
+            )
+        } else {
+            ScannedPalletData(
+                palletDetails = PalletDetails(numeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA),
+            )
+        }
+        val initialMatchedProd = produtosCatalogo.value.firstOrNull {
+            initialHints.referencia.isNotBlank() &&
+                it.sku.trim().equals(initialHints.referencia, ignoreCase = true)
+        }
+
+        val placeholder = ContinuousScanItem(
+            localId = localId,
+            tipo = tipo,
+            sku = initialHints.referencia,
+            descricao = initialHints.descricao.ifBlank { initialMatchedProd?.nomeItem.orEmpty() },
+            lote = initialHints.lote,
+            quantidade = initialHints.quantidade.coerceAtLeast(0L),
+            numeroPaletes = 1L,
+            produtoId = initialMatchedProd?.id.orEmpty(),
+            palletDetails = initialHints.palletDetails,
+            matchedBySscc = liveBarcode?.hasSscc == true,
+            status = ScanQueueStatus.ANALYZING,
+            analysisError = null,
+        )
+
+        _scanError.value = null
+        _actionError.value = null
+        pendingBackgroundScans[localId] = PendingBackgroundScan(
+            localId = localId,
+            registroDiarioId = registroDiarioId,
+            tipo = tipo,
+            bitmap = safeBitmap,
+            ownsBitmapCopy = ownsCopy,
+            ownerUserId = resolvedOwner,
+            liveBarcode = liveBarcode,
+        )
+        _continuousScanQueue.update { it + placeholder }
+        onQueued(placeholder)
+
+        launchBackgroundAnalysisForItem(
+            localId = localId,
+            movimentacoesExistentes = movimentacoesExistentes,
+            onFinished = onFinished,
+        )
+        return localId
+    }
+
+    fun tentarNovamenteItemNaFila(
+        localId: String,
+        movimentacoesExistentes: List<Movimentacao>? = null,
+        onFinished: (ContinuousScanItem) -> Unit = {},
+    ) {
+        val pending = pendingBackgroundScans[localId] ?: return
+        if (pending.bitmap.isRecycled) return
+        backgroundScanJobs.remove(localId)?.cancel()
+        _continuousScanQueue.update { list ->
+            list.map { item ->
+                if (item.localId == localId) {
+                    item.copy(status = ScanQueueStatus.ANALYZING, analysisError = null)
+                } else {
+                    item
+                }
+            }
+        }
+        launchBackgroundAnalysisForItem(
+            localId = localId,
+            movimentacoesExistentes = movimentacoesExistentes,
+            onFinished = onFinished,
+        )
+    }
+
+    private fun launchBackgroundAnalysisForItem(
+        localId: String,
+        movimentacoesExistentes: List<Movimentacao>?,
+        onFinished: (ContinuousScanItem) -> Unit,
+    ) {
+        val job = viewModelScope.launch {
+            val pending = pendingBackgroundScans[localId] ?: return@launch
+            try {
+                val scanResult = backgroundScanSemaphore.withPermit {
+                    palletSheetAnalyzer.analyzePalletSheet(
+                        bitmap = pending.bitmap,
+                        isOnline = isOnline.value,
+                        liveBarcode = pending.liveBarcode,
+                        catalogoProdutos = produtosCatalogo.value,
+                    )
+                }
+
+                // Abort quietly if user deleted this item from queue while analyzing
+                if (_continuousScanQueue.value.none { it.localId == localId }) {
+                    releasePendingBackgroundScan(localId)
+                    return@launch
+                }
+
+                scanResult.onFailure { err ->
+                    val errorMsg = friendlyActionError(
+                        err,
+                        "Não foi possível ler os dados completos da folha.",
+                    )
+                    var updatedItem: ContinuousScanItem? = null
+                    _continuousScanQueue.update { list ->
+                        list.map { current ->
+                            if (current.localId == localId) {
+                                current.copy(
+                                    status = ScanQueueStatus.ERROR,
+                                    analysisError = errorMsg,
+                                ).also { updatedItem = it }
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                    updatedItem?.let(onFinished)
+                }.onSuccess { scanned ->
+                    val matchedProduto = produtosCatalogo.value.firstOrNull {
+                        it.sku.trim().equals(scanned.referencia, ignoreCase = true)
+                    }
+                    val resolvedDesc = scanned.descricao.ifBlank {
+                        matchedProduto?.nomeItem.orEmpty()
+                    }
+                    val resolvedDetails = scanned.palletDetails.copy(
+                        numeroPrensa = scanned.palletDetails.numeroPrensa
+                            .ifBlank { TurnoLogDefaults.DEFAULT_NUMERO_PRENSA },
+                    ).normalized()
+
+                    val existentesDb = movimentacoesExistentes
+                        ?: repository.getMovimentacoes(
+                            pending.registroDiarioId,
+                            ownerUserId = pending.ownerUserId,
+                        ).getOrDefault(emptyList())
+                    val outrosDaFila = _continuousScanQueue.value
+                        .filter { it.localId != localId && it.status == ScanQueueStatus.READY }
+                        .map { it.toMovimentacao() }
+                    val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
+                        existentes = existentesDb + outrosDaFila,
+                        tipo = pending.tipo,
+                        descricao = resolvedDesc,
+                        lote = scanned.lote,
+                        numeroOrdem = resolvedDetails.numeroOrdem,
+                        sscc = resolvedDetails.sscc,
+                        codigoBarras = resolvedDetails.codigoBarras,
+                    )
+
+                    var updatedItem: ContinuousScanItem? = null
+                    _continuousScanQueue.update { list ->
+                        list.map { current ->
+                            if (current.localId == localId) {
+                                current.copy(
+                                    sku = scanned.referencia,
+                                    descricao = resolvedDesc,
+                                    lote = scanned.lote,
+                                    quantidade = scanned.quantidade.coerceAtLeast(0L),
+                                    numeroPaletes = 1L,
+                                    produtoId = matchedProduto?.id.orEmpty(),
+                                    palletDetails = resolvedDetails,
+                                    matchedBySscc = pending.liveBarcode?.hasSscc == true ||
+                                        resolvedDetails.sscc.isNotBlank(),
+                                    status = if (duplicada != null) {
+                                        ScanQueueStatus.ERROR
+                                    } else {
+                                        ScanQueueStatus.READY
+                                    },
+                                    analysisError = if (duplicada != null) {
+                                        DUPLICATE_PALLET_MESSAGE
+                                    } else {
+                                        null
+                                    },
+                                ).also { updatedItem = it }
+                            } else {
+                                current
+                            }
+                        }
+                    }
+
+                    if (duplicada == null) {
+                        releasePendingBackgroundScan(localId)
+                    }
+                    updatedItem?.let(onFinished)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                if (backgroundScanJobs[localId] === coroutineContext[Job]) {
+                    backgroundScanJobs.remove(localId)
+                }
+            }
+        }
+        backgroundScanJobs[localId] = job
     }
 
     fun escanearParaFilaContinua(
@@ -1094,6 +1358,10 @@ class TurnoLogViewModel(
                     val resolvedDesc = scanned.descricao.ifBlank {
                         matchedProduto?.nomeItem.orEmpty()
                     }
+                    val resolvedDetails = scanned.palletDetails.copy(
+                        numeroPrensa = scanned.palletDetails.numeroPrensa
+                            .ifBlank { TurnoLogDefaults.DEFAULT_NUMERO_PRENSA },
+                    ).normalized()
                     val existentesDb = movimentacoesExistentes
                         ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
                             .getOrDefault(emptyList())
@@ -1103,9 +1371,9 @@ class TurnoLogViewModel(
                         tipo = tipo,
                         descricao = resolvedDesc,
                         lote = scanned.lote,
-                        numeroOrdem = scanned.palletDetails.numeroOrdem,
-                        sscc = scanned.palletDetails.sscc,
-                        codigoBarras = scanned.palletDetails.codigoBarras,
+                        numeroOrdem = resolvedDetails.numeroOrdem,
+                        sscc = resolvedDetails.sscc,
+                        codigoBarras = resolvedDetails.codigoBarras,
                     )
                     if (duplicada != null) {
                         _scanError.value = DUPLICATE_PALLET_MESSAGE
@@ -1120,8 +1388,9 @@ class TurnoLogViewModel(
                         quantidade = scanned.quantidade.coerceAtLeast(0L),
                         numeroPaletes = 1L,
                         produtoId = matchedProduto?.id.orEmpty(),
-                        palletDetails = scanned.palletDetails,
+                        palletDetails = resolvedDetails,
                         matchedBySscc = liveBarcode?.hasSscc == true,
+                        status = ScanQueueStatus.READY,
                     )
                     _continuousScanQueue.update { it + item }
                     onAdded(item)
@@ -1141,77 +1410,74 @@ class TurnoLogViewModel(
         movimentacoesExistentes: List<Movimentacao>? = null,
         onAdded: (ContinuousScanItem) -> Unit,
     ) {
-        if (_isScanningPallet.value || _isSubmitting.value) return
+        if (_isSubmitting.value) return
         val resolvedOwner = ownerUserId.ifBlank { currentUserId }
-        _isScanningPallet.value = true
         _scanError.value = null
         _actionError.value = null
         viewModelScope.launch {
-            try {
-                val existentesDb = movimentacoesExistentes
-                    ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
-                        .getOrDefault(emptyList())
-                val filaAtualComoMovs = _continuousScanQueue.value.map { it.toMovimentacao() }
-                val todasExistentes = existentesDb + filaAtualComoMovs
+            val existentesDb = movimentacoesExistentes
+                ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
+                    .getOrDefault(emptyList())
+            val filaAtualComoMovs = _continuousScanQueue.value.map { it.toMovimentacao() }
+            val todasExistentes = existentesDb + filaAtualComoMovs
 
-                val known = matchedKnownMovimentacao ?: encontrarPaleteConhecidoPorSscc(
-                    existentes = todasExistentes,
-                    sscc = barcode.sscc,
-                    codigoBarras = barcode.displayCode,
-                    preferenciaTipoOpostoDe = tipo,
-                )
+            val known = matchedKnownMovimentacao ?: encontrarPaleteConhecidoPorSscc(
+                existentes = todasExistentes,
+                sscc = barcode.sscc,
+                codigoBarras = barcode.displayCode,
+                preferenciaTipoOpostoDe = tipo,
+            )
 
-                val baseScanned = if (known != null) {
-                    ScannedPalletData(
-                        referencia = known.sku,
-                        lote = known.lote,
-                        descricao = known.descricao,
-                        quantidade = known.quantidade,
-                        palletDetails = known.palletDetails,
-                    )
-                } else {
-                    ScannedPalletData()
-                }
-                val merged = mergeScannedPalletWithHints(
-                    base = baseScanned,
-                    barcode = barcode,
-                    catalogoProdutos = produtosCatalogo.value,
+            val baseScanned = if (known != null) {
+                ScannedPalletData(
+                    referencia = known.sku,
+                    lote = known.lote,
+                    descricao = known.descricao,
+                    quantidade = known.quantidade,
+                    palletDetails = known.palletDetails,
                 )
-                val matchedProduto = produtosCatalogo.value.firstOrNull {
-                    it.sku.trim().equals(merged.referencia, ignoreCase = true)
-                }
-                val resolvedDesc = merged.descricao.ifBlank { matchedProduto?.nomeItem.orEmpty() }
-
-                val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
-                    existentes = todasExistentes,
-                    tipo = tipo,
-                    descricao = resolvedDesc,
-                    lote = merged.lote,
-                    numeroOrdem = merged.palletDetails.numeroOrdem,
-                    sscc = merged.palletDetails.sscc,
-                    codigoBarras = merged.palletDetails.codigoBarras,
-                )
-                if (duplicada != null) {
-                    _scanError.value = DUPLICATE_PALLET_MESSAGE
-                    return@launch
-                }
-
-                val item = ContinuousScanItem(
-                    tipo = tipo,
-                    sku = merged.referencia,
-                    descricao = resolvedDesc,
-                    lote = merged.lote,
-                    quantidade = merged.quantidade.coerceAtLeast(0L),
-                    numeroPaletes = 1L,
-                    produtoId = matchedProduto?.id ?: known?.produtoId.orEmpty(),
-                    palletDetails = merged.palletDetails,
-                    matchedBySscc = barcode.hasSscc || known != null,
-                )
-                _continuousScanQueue.update { it + item }
-                onAdded(item)
-            } finally {
-                _isScanningPallet.value = false
+            } else {
+                ScannedPalletData()
             }
+            val merged = mergeScannedPalletWithHints(
+                base = baseScanned,
+                barcode = barcode,
+                catalogoProdutos = produtosCatalogo.value,
+                defaultNumeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
+            )
+            val matchedProduto = produtosCatalogo.value.firstOrNull {
+                it.sku.trim().equals(merged.referencia, ignoreCase = true)
+            }
+            val resolvedDesc = merged.descricao.ifBlank { matchedProduto?.nomeItem.orEmpty() }
+
+            val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
+                existentes = todasExistentes,
+                tipo = tipo,
+                descricao = resolvedDesc,
+                lote = merged.lote,
+                numeroOrdem = merged.palletDetails.numeroOrdem,
+                sscc = merged.palletDetails.sscc,
+                codigoBarras = merged.palletDetails.codigoBarras,
+            )
+            if (duplicada != null) {
+                _scanError.value = DUPLICATE_PALLET_MESSAGE
+                return@launch
+            }
+
+            val item = ContinuousScanItem(
+                tipo = tipo,
+                sku = merged.referencia,
+                descricao = resolvedDesc,
+                lote = merged.lote,
+                quantidade = merged.quantidade.coerceAtLeast(0L),
+                numeroPaletes = 1L,
+                produtoId = matchedProduto?.id ?: known?.produtoId.orEmpty(),
+                palletDetails = merged.palletDetails,
+                matchedBySscc = barcode.hasSscc || known != null,
+                status = ScanQueueStatus.READY,
+            )
+            _continuousScanQueue.update { it + item }
+            onAdded(item)
         }
     }
 
@@ -1227,10 +1493,16 @@ class TurnoLogViewModel(
             _actionError.value = "Nenhuma leitura na fila para confirmar."
             return
         }
+        val emAnalise = items.count { it.isAnalyzing }
+        if (emAnalise > 0) {
+            _actionError.value =
+                "Aguarde a conclusão da análise de $emAnalise folha(s) em segundo plano."
+            return
+        }
         val incompletos = items.count { !it.isValidForSave }
         if (incompletos > 0) {
             _actionError.value =
-                "Complete ou remova $incompletos leitura(s) incompleta(s) antes de confirmar."
+                "Complete ou remova $incompletos leitura(s) pendente(s) antes de confirmar."
             return
         }
 
@@ -1280,6 +1552,7 @@ class TurnoLogViewModel(
                         return@launch
                     }
                     existentes.add(item.toMovimentacao().copy(id = newId))
+                    releasePendingBackgroundScan(item.localId)
                     _continuousScanQueue.update { queue -> queue.filterNot { it.localId == item.localId } }
                     savedCount++
                 }

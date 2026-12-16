@@ -58,6 +58,7 @@ import com.example.data.model.Movimentacao
 import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.TipoMovimentacao
+import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
 import com.example.data.model.filtrarSugestoesProdutos
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -152,7 +153,10 @@ fun MovimentacaoFormBody(
         mutableStateOf(initialSource?.materiaPrima.orEmpty())
     }
     var numeroPrensa by remember(initialSource) {
-        mutableStateOf(initialSource?.numeroPrensa.orEmpty())
+        mutableStateOf(
+            initialSource?.numeroPrensa?.takeIf { it.isNotBlank() }
+                ?: TurnoLogDefaults.DEFAULT_NUMERO_PRENSA
+        )
     }
     var numeroOrdem by remember(initialSource) {
         mutableStateOf(initialSource?.numeroOrdem.orEmpty())

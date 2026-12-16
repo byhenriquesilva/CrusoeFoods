@@ -41,6 +41,7 @@ object TurnoLogDefaults {
     const val DEV_EMAIL = "henrysilva1707@gmail.com"
     const val ADMIN_EMAIL = DEV_EMAIL
     const val DEFAULT_GITHUB_REPO = "byhenriquesilva/CrusoeFoods"
+    const val DEFAULT_NUMERO_PRENSA = "01"
     val turnos = listOf("1º Turno", "2º Turno")
     val setoresPadrao = listOf("Despaletização", "Encaixotamento", "Cozinha")
 

@@ -2,6 +2,7 @@ package com.example.data.scanner
 
 import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
+import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
 import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.normalizarTextoBusca
@@ -27,6 +28,30 @@ private val PARENTHESIZED_AI_REGEX = Regex("\\(([0-9]{2,4})\\)([^(]+)")
 private val PLAIN_DATE_REGEX = Regex("\\b([0-3]?\\d)[./-]([01]?\\d)[./-](20\\d{2}|\\d{2})\\b")
 private val PLAIN_TIME_REGEX = Regex("\\b([012]?\\d:[0-5]\\d(?::[0-5]\\d)?)\\b")
 private val SSCC_IN_TEXT_REGEX = Regex("(?:\\(00\\)\\s*|SSCC[:\\s-]*)?([0-9][0-9\\s-]{16,24}[0-9])", RegexOption.IGNORE_CASE)
+private val INLINE_REF_REGEX = Regex(
+    "(?:REFERENCIA|REFERÊNCIA|REF\\.?|SKU)\\s*[:.\\-#]?\\s*([A-Z0-9][A-Z0-9\\-/]{2,24})",
+    RegexOption.IGNORE_CASE,
+)
+private val INLINE_LOTE_REGEX = Regex(
+    "\\b(?:LOTE|LOT)\\s*[:.\\-#]?\\s*([A-Z0-9][A-Z0-9\\-/]{1,24})",
+    RegexOption.IGNORE_CASE,
+)
+private val INLINE_CANTIDAD_REGEX = Regex(
+    "(?:CANTIDAD|QUANTIDADE|QTD\\.?|UNIDADES)\\s*[:.\\-]?\\s*(\\d{1,3}(?:[.,\\s]\\d{3})+|\\d{1,8})(?:\\s*(?:UN(?:ID)?|P[CZ]S?|KG|CX))?",
+    RegexOption.IGNORE_CASE,
+)
+private val INLINE_ORDEN_REGEX = Regex(
+    "(?:N[º°o.]*\\s*)?(?:ORDEN|ORDEM)(?:\\s*N[º°o.]*)?\\s*[:.\\-#]?\\s*([A-Z0-9][A-Z0-9\\-/]{0,19})",
+    RegexOption.IGNORE_CASE,
+)
+private val INLINE_MP_REGEX = Regex(
+    "(?:MATERIA\\s*PRIMA|MATÉRIA[-\\s]*PRIMA|\\bMP)\\s*[:.\\-#]?\\s*([A-Z0-9][A-Z0-9\\-/]{2,24})",
+    RegexOption.IGNORE_CASE,
+)
+private val INLINE_PAL_MP_REGEX = Regex(
+    "(?:PAL\\.?\\s*MP|PAL[E]?TE\\s*MP)\\s*[:.\\-#]?\\s*([A-Z0-9][A-Z0-9\\-/]{3,32})",
+    RegexOption.IGNORE_CASE,
+)
 
 fun isValidGs1SsccCheckDigit(sscc18: String): Boolean {
     val digits = sscc18.filter { it.isDigit() }
@@ -278,10 +303,52 @@ private fun parseYyMmDdToBrDate(raw: String): String {
     return "%02d.%02d.%04d".format(dd, mm, year)
 }
 
+fun mergeScannedPalletSources(
+    primary: ScannedPalletData,
+    secondary: ScannedPalletData? = null,
+    barcode: ParsedGs1Barcode? = null,
+    catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
+    defaultNumeroPrensa: String = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
+): ScannedPalletData {
+    val combined = ScannedPalletData(
+        referencia = primary.referencia.trim().ifBlank { secondary?.referencia?.trim().orEmpty() },
+        lote = primary.lote.trim().ifBlank { secondary?.lote?.trim().orEmpty() },
+        descricao = primary.descricao.trim().ifBlank { secondary?.descricao?.trim().orEmpty() },
+        quantidade = if (primary.quantidade > 0L) primary.quantidade else (secondary?.quantidade ?: 0L),
+        palletDetails = PalletDetails(
+            materiaPrima = primary.palletDetails.materiaPrima.trim()
+                .ifBlank { secondary?.palletDetails?.materiaPrima?.trim().orEmpty() },
+            numeroPrensa = defaultNumeroPrensa.ifBlank {
+                primary.palletDetails.numeroPrensa.trim()
+                    .ifBlank { secondary?.palletDetails?.numeroPrensa?.trim().orEmpty() }
+            },
+            numeroOrdem = primary.palletDetails.numeroOrdem.trim()
+                .ifBlank { secondary?.palletDetails?.numeroOrdem?.trim().orEmpty() },
+            dataFabricacao = primary.palletDetails.dataFabricacao.trim()
+                .ifBlank { secondary?.palletDetails?.dataFabricacao?.trim().orEmpty() },
+            horaCriacao = primary.palletDetails.horaCriacao.trim()
+                .ifBlank { secondary?.palletDetails?.horaCriacao?.trim().orEmpty() },
+            paleteMp = primary.palletDetails.paleteMp.trim()
+                .ifBlank { secondary?.palletDetails?.paleteMp?.trim().orEmpty() },
+            sscc = primary.palletDetails.sscc.trim()
+                .ifBlank { secondary?.palletDetails?.sscc?.trim().orEmpty() },
+            codigoBarras = primary.palletDetails.codigoBarras.trim()
+                .ifBlank { secondary?.palletDetails?.codigoBarras?.trim().orEmpty() },
+        ),
+    )
+    return mergeScannedPalletWithHints(
+        base = combined,
+        barcode = barcode,
+        catalogoProdutos = catalogoProdutos,
+        defaultNumeroPrensa = defaultNumeroPrensa,
+    )
+}
+
 fun mergeScannedPalletWithHints(
     base: ScannedPalletData,
     barcode: ParsedGs1Barcode? = null,
     catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
+    defaultNumeroPrensa: String = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
 ): ScannedPalletData {
     var referencia = base.referencia.trim().uppercase()
     var lote = base.lote.trim().uppercase()
@@ -289,6 +356,7 @@ fun mergeScannedPalletWithHints(
     var quantidade = base.quantidade
 
     val resolvedDetails = base.palletDetails.copy(
+        numeroPrensa = base.palletDetails.numeroPrensa.trim().ifBlank { defaultNumeroPrensa },
         dataFabricacao = base.palletDetails.dataFabricacao.ifBlank {
             barcode?.dataFabricacao.orEmpty()
         },
@@ -364,93 +432,153 @@ fun parsePalletSheetFromOcrText(
     var codigoBarras = ""
 
     fun valueAtOrNextLine(lineIndex: Int, inlineValue: String): String {
-        val cleaned = inlineValue.trim(':', '-', ' ', '\t')
-        if (cleaned.isNotBlank()) return cleaned
+        val cleaned = inlineValue.trim(':', '-', ' ', '\t', '#')
+        if (cleaned.isNotBlank() && !looksLikePalletHeader(cleaned)) return cleaned
         val next = lines.getOrNull(lineIndex + 1)?.trim().orEmpty()
         return if (next.isNotBlank() && !looksLikePalletHeader(next)) next else ""
     }
 
+    // Pass 1: Line-by-line prefix & label extraction
     lines.forEachIndexed { idx, line ->
         val norm = normalizarTextoBusca(line)
 
-        when {
-            referencia.isBlank() && matchesLabelPrefix(norm, listOf("referencia", "ref", "sku")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                referencia = extractFirstToken(candidate).uppercase()
+        if (referencia.isBlank() && matchesLabelPrefix(norm, listOf("referencia", "ref", "sku"))) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            val token = extractFirstToken(candidate).uppercase()
+            if (token.isNotBlank() && !looksLikePalletHeader(token)) {
+                referencia = token
             }
+        }
 
-            lote.isBlank() && matchesLabelPrefix(norm, listOf("lote", "lot")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                lote = candidate.split(Regex("\\s+")).firstOrNull().orEmpty().uppercase()
+        if (lote.isBlank() && matchesLabelPrefix(norm, listOf("lote", "lot"))) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            val token = extractFirstToken(candidate).uppercase()
+            if (token.isNotBlank() && !looksLikePalletHeader(token)) {
+                lote = token
             }
+        }
 
-            descricao.isBlank() && matchesLabelPrefix(
+        if (descricao.isBlank() && matchesLabelPrefix(
                 norm,
                 listOf("descripcion", "descricao", "producto", "produto", "item")
-            ) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                if (candidate.isNotBlank()) descricao = candidate
-            }
+            )
+        ) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            if (candidate.isNotBlank()) descricao = candidate
+        }
 
-            quantidade <= 0L && matchesLabelPrefix(
+        if (quantidade <= 0L && matchesLabelPrefix(
                 norm,
                 listOf("cantidad", "quantidade", "qtd", "unidades")
-            ) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                val parsedQtd = extractQuantityFromText(candidate)
-                if (parsedQtd > 0L) quantidade = parsedQtd
-            }
+            )
+        ) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            val parsedQtd = extractQuantityFromText(candidate)
+            if (parsedQtd > 0L) quantidade = parsedQtd
+        }
 
-            paleteMp.isBlank() && (norm.startsWith("pal. mp") || norm.startsWith("pal mp") || norm.startsWith("palete mp") || norm.startsWith("pallet mp")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                paleteMp = candidate.split(Regex("\\s+")).firstOrNull().orEmpty().uppercase()
+        if (paleteMp.isBlank() && (norm.startsWith("pal. mp") || norm.startsWith("pal mp") || norm.startsWith("palete mp") || norm.startsWith("pallet mp"))) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            val token = extractFirstToken(candidate).uppercase()
+            if (token.isNotBlank() && !looksLikePalletHeader(token)) {
+                paleteMp = token
             }
+        }
 
-            materiaPrima.isBlank() && (norm == "mp" || norm.startsWith("mp:") || norm.startsWith("mp ") || norm.startsWith("materia prima")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                materiaPrima = extractFirstToken(candidate).uppercase()
+        if (materiaPrima.isBlank() && (norm == "mp" || norm.startsWith("mp:") || norm.startsWith("mp ") || norm.startsWith("materia prima"))) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            val token = extractFirstToken(candidate).uppercase()
+            if (token.isNotBlank() && !looksLikePalletHeader(token)) {
+                materiaPrima = token
             }
+        }
 
-            numeroPrensa.isBlank() && (norm.contains("prensa")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelAfterKeyword(line, "prensa"))
-                numeroPrensa = extractFirstToken(candidate)
+        if (numeroPrensa.isBlank() && norm.contains("prensa")) {
+            val candidate = valueAtOrNextLine(idx, stripLabelAfterKeyword(line, "prensa"))
+            val token = extractFirstToken(candidate)
+            if (token.isNotBlank() && !looksLikePalletHeader(token)) {
+                numeroPrensa = token
             }
+        }
 
-            numeroOrdem.isBlank() && (norm.contains("orden") || norm.contains("ordem")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelAfterKeyword(line, "orde"))
-                numeroOrdem = extractFirstToken(candidate)
+        if (numeroOrdem.isBlank() && (norm.contains("orden") || norm.contains("ordem"))) {
+            val inlineMatch = INLINE_ORDEN_REGEX.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val candidate = inlineMatch.ifBlank {
+                valueAtOrNextLine(idx, stripLabelAfterKeyword(line, "orde"))
             }
-
-            dataFabricacao.isBlank() && (norm.contains("fabricac") || norm.startsWith("fecha") || norm.startsWith("data")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                val dateMatch = PLAIN_DATE_REGEX.find(candidate) ?: PLAIN_DATE_REGEX.find(line)
-                if (dateMatch != null) {
-                    dataFabricacao = dateMatch.value
-                }
+            val token = extractFirstToken(candidate)
+            if (token.isNotBlank() && !looksLikePalletHeader(token)) {
+                numeroOrdem = token
             }
+        }
 
-            horaCriacao.isBlank() && (norm.contains("hora")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                val timeMatch = PLAIN_TIME_REGEX.find(candidate) ?: PLAIN_TIME_REGEX.find(line)
-                if (timeMatch != null) {
-                    horaCriacao = timeMatch.value
-                }
+        if (dataFabricacao.isBlank() && (norm.contains("fabricac") || norm.startsWith("fecha") || norm.startsWith("data"))) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            val dateMatch = PLAIN_DATE_REGEX.find(candidate) ?: PLAIN_DATE_REGEX.find(line)
+            if (dateMatch != null) {
+                dataFabricacao = dateMatch.value
             }
+        }
 
-            sscc.isBlank() && (norm.startsWith("sscc") || line.startsWith("(00)")) -> {
-                val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
-                val normalized = normalizeSscc(candidate.ifBlank { line })
-                if (normalized.isNotBlank()) {
-                    sscc = normalized
-                    if (codigoBarras.isBlank()) {
-                        codigoBarras = "(00)$normalized"
-                    }
+        if (horaCriacao.isBlank() && norm.contains("hora")) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            val timeMatch = PLAIN_TIME_REGEX.find(candidate) ?: PLAIN_TIME_REGEX.find(line)
+            if (timeMatch != null) {
+                horaCriacao = timeMatch.value
+            }
+        }
+
+        if (sscc.isBlank() && (norm.startsWith("sscc") || line.startsWith("(00)"))) {
+            val candidate = valueAtOrNextLine(idx, stripLabelPrefix(line))
+            val normalized = normalizeSscc(candidate.ifBlank { line })
+            if (normalized.isNotBlank()) {
+                sscc = normalized
+                if (codigoBarras.isBlank()) {
+                    codigoBarras = "(00)$normalized"
                 }
             }
         }
     }
 
-    // Secondary pass over full text for SSCC / (00)... / date / time if missed by line-prefix scan
+    // Pass 2: Inline multi-column regex sweep across full OCR text (handles columns merged on one line)
+    if (referencia.isBlank()) {
+        INLINE_REF_REGEX.findAll(rawText)
+            .map { it.groupValues[1].trim().uppercase() }
+            .firstOrNull { !looksLikePalletHeader(it) }
+            ?.let { referencia = it }
+    }
+    if (lote.isBlank()) {
+        INLINE_LOTE_REGEX.findAll(rawText)
+            .map { it.groupValues[1].trim().uppercase() }
+            .firstOrNull { !looksLikePalletHeader(it) }
+            ?.let { lote = it }
+    }
+    if (quantidade <= 0L) {
+        INLINE_CANTIDAD_REGEX.findAll(rawText)
+            .map { extractQuantityFromText(it.groupValues[1]) }
+            .firstOrNull { it > 0L }
+            ?.let { quantidade = it }
+    }
+    if (numeroOrdem.isBlank()) {
+        INLINE_ORDEN_REGEX.findAll(rawText)
+            .map { it.groupValues[1].trim().uppercase() }
+            .firstOrNull { !looksLikePalletHeader(it) && it.any { ch -> ch.isDigit() } }
+            ?.let { numeroOrdem = it }
+    }
+    if (paleteMp.isBlank()) {
+        INLINE_PAL_MP_REGEX.findAll(rawText)
+            .map { it.groupValues[1].trim().uppercase() }
+            .firstOrNull { !looksLikePalletHeader(it) }
+            ?.let { paleteMp = it }
+    }
+    if (materiaPrima.isBlank()) {
+        INLINE_MP_REGEX.findAll(rawText)
+            .map { it.groupValues[1].trim().uppercase() }
+            .firstOrNull { !looksLikePalletHeader(it) && it != "MP" }
+            ?.let { materiaPrima = it }
+    }
+
+    // Pass 3: SSCC / date / time / catalog SKU fallback across full text
     if (sscc.isBlank()) {
         val textSsccMatch = SSCC_IN_TEXT_REGEX.findAll(rawText)
             .map { normalizeSscc(it.groupValues[1]) }
@@ -489,7 +617,7 @@ fun parsePalletSheetFromOcrText(
         quantidade = quantidade,
         palletDetails = PalletDetails(
             materiaPrima = materiaPrima,
-            numeroPrensa = numeroPrensa,
+            numeroPrensa = numeroPrensa.ifBlank { TurnoLogDefaults.DEFAULT_NUMERO_PRENSA },
             numeroOrdem = numeroOrdem,
             dataFabricacao = dataFabricacao,
             horaCriacao = horaCriacao,
@@ -515,11 +643,13 @@ private fun matchesLabelPrefix(normLine: String, prefixes: List<String>): Boolea
     }
 
 private fun looksLikePalletHeader(line: String): Boolean {
-    val norm = normalizarTextoBusca(line)
+    val norm = normalizarTextoBusca(line).trimEnd(':', '.', '-')
     val headers = listOf(
-        "referencia", "lote", "descripcion", "descricao", "producto", "produto",
-        "cantidad", "quantidade", "pal. mp", "pal mp", "mp", "prensa", "orden",
-        "ordem", "fecha", "hora", "sscc"
+        "referencia", "ref", "sku", "lote", "lot", "descripcion", "descricao", "producto",
+        "produto", "cantidad", "quantidade", "qtd", "unidades", "pal. mp", "pal mp",
+        "palete mp", "pallet mp", "mp", "prensa", "no prensa", "n prensa",
+        "orden", "ordem", "no orden", "n orden", "fecha", "fecha de fabricacion",
+        "hora", "hora de creacion", "sscc"
     )
     return headers.any { norm == it || norm.startsWith("$it:") }
 }
@@ -545,16 +675,16 @@ private fun stripLabelAfterKeyword(line: String, keywordFragment: String): Strin
     val idx = lower.indexOf(keywordFragment)
     if (idx >= 0) {
         val after = line.substring((idx + keywordFragment.length).coerceAtMost(line.length))
-        return after.trimStart('n', 'm', 'a', 'o', '.', ':', ' ')
+        return after.trimStart('n', 'm', 'a', 'o', 'º', '°', '.', ':', ' ')
     }
     return ""
 }
 
 private fun extractFirstToken(candidate: String): String =
-    candidate.trim().split(Regex("\\s+")).firstOrNull()?.trim(',', ';').orEmpty()
+    candidate.trim().split(Regex("\\s+")).firstOrNull()?.trim(',', ';', ':').orEmpty()
 
 private fun extractQuantityFromText(candidate: String): Long {
-    val numericMatch = Regex("\\d+(?:[.,]\\d{3})*").find(candidate)?.value ?: return 0L
+    val numericMatch = Regex("\\d{1,3}(?:[.,\\s]\\d{3})+|\\d+").find(candidate)?.value ?: return 0L
     val digits = numericMatch.filter { it.isDigit() }
     return digits.toLongOrNull()?.coerceIn(0L, TurnoLogLimits.MAX_QUANTIDADE) ?: 0L
 }
