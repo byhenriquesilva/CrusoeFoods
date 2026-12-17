@@ -274,7 +274,7 @@ object FirebasePalletSheetAnalyzer : PalletSheetAnalyzer {
                 description = "Valor após Nº PRENSA: (ex.: 01). String vazia se ausente."
             ),
             "numeroOrdem" to Schema.string(
-                description = "Valor após Nº ORDEN: (ex.: 18). String vazia se ausente."
+                description = "Valor impresso exclusivamente no campo Nº ORDEN (ex.: 18). Retorne string vazia se Nº ORDEN estiver em branco — nunca copie MP ou LOTE."
             ),
             "dataFabricacao" to Schema.string(
                 description = "Data após FECHA DE FABRICACION: (ex.: 29.09.2026). String vazia se ausente."
@@ -314,7 +314,7 @@ object FirebasePalletSheetAnalyzer : PalletSheetAnalyzer {
                 "- lote: código completo em LOTE / LOT (ex.: LO6-272, L12345-01); preserve hífens e letras.\n" +
                 "- descricao: nome completo do produto impresso (ex.: CP RO-170 AT SOLIDO OLEO).\n" +
                 "- quantidade: número inteiro em CANTIDAD / QUANTIDADE / QTD (remova pontos/espaços de milhar, ex.: '6.300 UN' -> 6300).\n" +
-                "- numeroOrdem: número em Nº ORDEN / N ORDEN / Nº ORDEM (geralmente ao lado de Nº PRENSA ou FECHA, ex.: 18).\n" +
+                "- numeroOrdem: número exclusivo do campo Nº ORDEN / N ORDEN / Nº ORDEM (geralmente ao lado de Nº PRENSA ou FECHA, ex.: 18). Se Nº ORDEN estiver vazio na etiqueta, retorne '' (NUNCA copie MP como LI611302 nem LOTE para numeroOrdem).\n" +
                 "- materiaPrima: código após MP (ex.: LI607221).\n" +
                 "- numeroPrensa: valor após Nº PRENSA (se ausente, retorne '01').\n" +
                 "- dataFabricacao: data após FECHA DE FABRICACION (ex.: 29.09.2026).\n" +
@@ -535,10 +535,20 @@ fun parseScannedPalletJson(jsonString: String): ScannedPalletData {
         }
     }
 
+    val rawMateriaPrima = obj.optString("materiaPrima").trim().uppercase()
+    val rawNumeroOrdem = obj.optString("numeroOrdem").trim()
+    val resolvedNumeroOrdem = if (rawMateriaPrima.isNotBlank() &&
+        rawNumeroOrdem.equals(rawMateriaPrima, ignoreCase = true)
+    ) {
+        ""
+    } else {
+        rawNumeroOrdem
+    }
+
     val details = PalletDetails(
-        materiaPrima = obj.optString("materiaPrima").trim().uppercase(),
+        materiaPrima = rawMateriaPrima,
         numeroPrensa = obj.optString("numeroPrensa").trim(),
-        numeroOrdem = obj.optString("numeroOrdem").trim(),
+        numeroOrdem = resolvedNumeroOrdem,
         dataFabricacao = obj.optString("dataFabricacao").trim(),
         horaCriacao = obj.optString("horaCriacao").trim(),
         paleteMp = obj.optString("paleteMp").trim().uppercase(),

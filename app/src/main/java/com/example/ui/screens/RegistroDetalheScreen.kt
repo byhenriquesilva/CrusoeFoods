@@ -147,14 +147,15 @@ fun RegistroDetalheScreen(
     var scannedDraftParaRevisar by remember { mutableStateOf<Movimentacao?>(null) }
     var scannedSalvoParaConfirmar by remember { mutableStateOf<Movimentacao?>(null) }
     var showScannerDialog by rememberSaveable(registroId) { mutableStateOf(false) }
-    var continuousModeEnabled by rememberSaveable(registroId) { mutableStateOf(false) }
     var showContinuousReviewDialog by rememberSaveable(registroId) { mutableStateOf(false) }
     var lastContinuousFeedback by remember { mutableStateOf<String?>(null) }
     var historicoMovsLocais by remember { mutableStateOf<List<Movimentacao>>(emptyList()) }
     var movimentacaoParaVisualizar by remember { mutableStateOf<Movimentacao?>(null) }
 
     DisposableEffect(registroId) {
+        viewModel.setActiveRegistroId(registroId)
         onDispose {
+            viewModel.setActiveRegistroId(null)
             viewModel.limparFilaEscaneamentoContinuo()
         }
     }
@@ -883,13 +884,6 @@ fun RegistroDetalheScreen(
             movimentacoesConhecidas = movsConhecidas,
             catalogoProdutos = catalogoProdutos,
             isOnline = isOnline,
-            continuousModeEnabled = continuousModeEnabled,
-            onToggleContinuousMode = { enabled ->
-                continuousModeEnabled = enabled
-                if (!enabled) {
-                    lastContinuousFeedback = null
-                }
-            },
             continuousQueueCount = continuousScanQueue.size,
             backgroundAnalyzingCount = analyzingQueueCount,
             allowCloseWithPendingQueue = true,

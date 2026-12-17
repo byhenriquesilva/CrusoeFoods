@@ -428,7 +428,10 @@ class TurnoLogRepository(
                         snapshot.toObject(
                             RegistroDiario::class.java,
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )?.let(::hydrateOwnRegistroAuthor)
+                        )?.let { reg ->
+                            val normalized = if (reg.userId.isBlank()) reg.copy(userId = userId) else reg
+                            hydrateOwnRegistroAuthor(normalized)
+                        }
                     } else {
                         null
                     }
@@ -859,9 +862,9 @@ class TurnoLogRepository(
         }
 
         val targetUid = ownerUserId?.takeIf { it.isNotBlank() } ?: uid
-        val movsColRef = db.collection("users").document(targetUid)
+        val regRef = db.collection("users").document(targetUid)
             .collection("registros_diarios").document(registroDiarioId)
-            .collection("movimentacoes")
+        val movsColRef = regRef.collection("movimentacoes")
         val deterministicId = if (preventDuplicatePallet) {
             buildPalletUniqueDocumentId(
                 tipo = tipo,
@@ -903,7 +906,21 @@ class TurnoLogRepository(
         putPalletDetailsIfPresent(payload, trimmedPallet)
         return try {
             if (deterministicId != null) {
-                if (isOnlineProvider()) {
+                var regCacheSnap = runCatching { regRef.get(Source.CACHE).await() }.getOrNull()
+                if (isOnlineProvider() &&
+                    regCacheSnap?.exists() == true &&
+                    regCacheSnap.metadata.hasPendingWrites()
+                ) {
+                    withTimeoutOrNull(SERVER_ACK_TIMEOUT_MS) {
+                        db.waitForPendingWrites().await()
+                    }
+                    regCacheSnap = runCatching { regRef.get(Source.CACHE).await() }.getOrNull()
+                }
+
+                val parentPendingInQueue = regCacheSnap?.exists() == true &&
+                    regCacheSnap.metadata.hasPendingWrites()
+
+                if (isOnlineProvider() && !parentPendingInQueue) {
                     val committedViaTx = try {
                         withTimeoutOrNull(SERVER_ACK_TIMEOUT_MS) {
                             db.runTransaction { transaction ->
@@ -916,12 +933,24 @@ class TurnoLogRepository(
                             }.await()
                         } ?: false
                     } catch (e: FirebaseFirestoreException) {
-                        if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
-                            e.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
-                        ) {
-                            false
-                        } else {
-                            throw e
+                        when (e.code) {
+                            FirebaseFirestoreException.Code.UNAVAILABLE,
+                            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> false
+
+                            FirebaseFirestoreException.Code.PERMISSION_DENIED -> {
+                                val recovered = tryRecoverMissingParentForTxPermissionDenied(
+                                    regRef = regRef,
+                                    targetUid = targetUid,
+                                    currentUid = uid,
+                                )
+                                if (recovered) {
+                                    false
+                                } else {
+                                    throw e
+                                }
+                            }
+
+                            else -> throw e
                         }
                     }
 
@@ -966,6 +995,64 @@ class TurnoLogRepository(
                 Result.failure(e)
             }
         }
+    }
+
+    private suspend fun tryRecoverMissingParentForTxPermissionDenied(
+        regRef: DocumentReference,
+        targetUid: String,
+        currentUid: String,
+    ): Boolean {
+        val regAfterTxCache = runCatching { regRef.get(Source.CACHE).await() }.getOrNull()
+        if (regAfterTxCache == null || !regAfterTxCache.exists()) {
+            return false
+        }
+        // Transaction bypasses Firestore's local pending write queue; if parent still has
+        // pending local writes, falling back to regular docRef.set() queues cleanly behind it.
+        if (regAfterTxCache.metadata.hasPendingWrites()) {
+            return true
+        }
+        if (targetUid != currentUid && !isCurrentUserAdminOrDev()) {
+            return false
+        }
+        val regServerSnap = runCatching {
+            withTimeoutOrNull(SERVER_ACK_TIMEOUT_MS) { regRef.get(Source.SERVER).await() }
+        }.getOrNull()
+        if (regServerSnap != null && regServerSnap.exists()) {
+            return false
+        }
+
+        val cachedReg = regAfterTxCache.toObject(
+            RegistroDiario::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+        ) ?: return false
+        val trimmedData = cachedReg.dataReferencia.trim()
+        val trimmedTurno = cachedReg.turno.trim()
+        val trimmedSetor = cachedReg.setor.trim()
+        if (!isValidIsoDate(trimmedData) ||
+            trimmedTurno !in TurnoLogDefaults.turnos ||
+            trimmedSetor.length !in TurnoLogLimits.MIN_REGISTRO_SETOR_LENGTH..TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH
+        ) {
+            return false
+        }
+
+        val regPayload = mutableMapOf<String, Any>(
+            "userId" to targetUid,
+            "dataReferencia" to trimmedData,
+            "turno" to trimmedTurno,
+            "setor" to trimmedSetor,
+            "criadoEm" to (cachedReg.criadoEm ?: FieldValue.serverTimestamp()),
+            "atualizadoEm" to FieldValue.serverTimestamp(),
+        )
+        if (cachedReg.criadoPorNome.isNotBlank()) {
+            regPayload["criadoPorNome"] = cachedReg.criadoPorNome.trim().take(120)
+        }
+        if (cachedReg.criadoPorEmail.isNotBlank()) {
+            regPayload["criadoPorEmail"] = cachedReg.criadoPorEmail.trim().take(160)
+        }
+        return runCatching {
+            commitWriteOfflineSafe(regRef.set(regPayload), OperationType.CREATE, regRef.path)
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun atualizarMovimentacao(
@@ -1554,7 +1641,9 @@ class TurnoLogRepository(
         }
     }
 
-    suspend fun migrarIdsLegiveisNoFirebase(): Result<ReadableIdsMigrationSummary> {
+    suspend fun migrarIdsLegiveisNoFirebase(
+        excludeRegistroIds: Set<String> = emptySet(),
+    ): Result<ReadableIdsMigrationSummary> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
@@ -1723,6 +1812,9 @@ class TurnoLogRepository(
             }
 
             for (regDoc in registrosSnap.documents) {
+                if (regDoc.id in excludeRegistroIds) {
+                    continue
+                }
                 val reg = regDoc.toObject(
                     RegistroDiario::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,

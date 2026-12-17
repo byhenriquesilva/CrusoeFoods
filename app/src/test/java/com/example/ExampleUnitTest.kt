@@ -1314,6 +1314,54 @@ class ExampleUnitTest {
         assertEquals(false, ready.isAnalyzing)
         assertTrue(ready.isValidForSave)
     }
+
+    @Test
+    fun extracaoOrdemEMp_naoCopiaMateriaPrimaParaNumeroOrdemQuandoOrdenEstiverEmBranco() {
+        val ocrMesmaLinha = """
+            REFERENCIA: 2600181
+            DESCRIPCION: CP RO-170 AT SOL SOJA L. GLUTEN
+            LOTE: L06-337
+            CANTIDAD: 5.880 UN
+            MP: LI611302   Nº ORDEN:
+            FECHA DE FABRICACION: 29.09.2026
+        """.trimIndent()
+
+        val parsedMesmaLinha = parsePalletSheetFromOcrText(ocrMesmaLinha)
+        assertEquals("LI611302", parsedMesmaLinha.palletDetails.materiaPrima)
+        assertEquals("", parsedMesmaLinha.palletDetails.numeroOrdem)
+
+        val ocrOrdemVaziaAcimaDeMp = """
+            REFERENCIA: 2600181
+            LOTE: L06-337
+            CANTIDAD: 5.880 UN
+            Nº ORDEN:
+            MP: LI611302
+        """.trimIndent()
+
+        val parsedOrdemAcima = parsePalletSheetFromOcrText(ocrOrdemVaziaAcimaDeMp)
+        assertEquals("LI611302", parsedOrdemAcima.palletDetails.materiaPrima)
+        assertEquals("", parsedOrdemAcima.palletDetails.numeroOrdem)
+
+        val merged = mergeScannedPalletSources(
+            primary = ScannedPalletData(
+                referencia = "2600181",
+                lote = "L06-337",
+                quantidade = 5880L,
+                palletDetails = PalletDetails(
+                    materiaPrima = "LI611302",
+                    numeroOrdem = "li611302",
+                ),
+            ),
+            secondary = ScannedPalletData(
+                palletDetails = PalletDetails(
+                    materiaPrima = "LI611302",
+                    numeroOrdem = "LI611302",
+                ),
+            ),
+        )
+        assertEquals("LI611302", merged.palletDetails.materiaPrima)
+        assertEquals("", merged.palletDetails.numeroOrdem)
+    }
 }
 
 

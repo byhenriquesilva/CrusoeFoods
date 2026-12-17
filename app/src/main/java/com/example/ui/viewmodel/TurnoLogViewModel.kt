@@ -429,6 +429,12 @@ class TurnoLogViewModel(
     private var legacyMigrationCompletedInSession = false
     private var readableMigrationCompletedInSession = false
     private var readableAdminMigrationCompletedInSession = false
+    @Volatile
+    private var activeRegistroId: String? = null
+
+    fun setActiveRegistroId(registroId: String?) {
+        activeRegistroId = registroId
+    }
 
     init {
         viewModelScope.launch {
@@ -473,8 +479,11 @@ class TurnoLogViewModel(
                             (prefs?.getBoolean(readableAdminKey, false) ?: false)
 
                         if (!userMigrated || !adminMigrated) {
-                            val readableResult = repository.migrarIdsLegiveisNoFirebase()
-                            if (readableResult.isSuccess) {
+                            val excluded = setOfNotNull(activeRegistroId)
+                            val readableResult = repository.migrarIdsLegiveisNoFirebase(
+                                excludeRegistroIds = excluded,
+                            )
+                            if (readableResult.isSuccess && excluded.isEmpty()) {
                                 readableMigrationCompletedInSession = true
                                 prefs?.edit()?.putBoolean(readableUserKey, true)?.apply()
                                 if (canManage) {
@@ -1547,8 +1556,10 @@ class TurnoLogViewModel(
                         preventDuplicatePallet = true,
                     )
                     val newId = result.getOrElse { err ->
-                        _actionError.value = err.localizedMessage
-                            ?: "Erro ao adicionar SKU ${item.sku}. Tente confirmar os itens restantes."
+                        _actionError.value = friendlyActionError(
+                            err,
+                            "Erro ao adicionar SKU ${item.sku}. Tente confirmar os itens restantes.",
+                        )
                         return@launch
                     }
                     existentes.add(item.toMovimentacao().copy(id = newId))

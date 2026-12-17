@@ -1463,6 +1463,23 @@ class ExampleRobolectricTest {
         assertEquals(6300L, parsed.quantidade)
         assertEquals("378989431633758378", parsed.palletDetails.sscc)
         assertEquals("(00)378989431633758378", parsed.palletDetails.codigoBarras)
+
+        val jsonWithMpBleed = """
+            {
+              "referencia": "2600181",
+              "lote": "L06-337",
+              "descricao": "CP RO-170 AT SOL SOJA L. GLUTEN",
+              "quantidade": 5880,
+              "materiaPrima": "LI611302",
+              "numeroPrensa": "01",
+              "numeroOrdem": "LI611302",
+              "sscc": "378989431633910769",
+              "codigoBarras": "(00)378989431633910769"
+            }
+        """.trimIndent()
+        val parsedNoBleed = parseScannedPalletJson(jsonWithMpBleed)
+        assertEquals("LI611302", parsedNoBleed.palletDetails.materiaPrima)
+        assertEquals("", parsedNoBleed.palletDetails.numeroOrdem)
     }
 
     @Test
@@ -1905,8 +1922,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun palletScannerDialog_modoContinuoSwitchAlternaEstadoEMostraBotaoDeRevisao() {
-        var continuousEnabled by mutableStateOf(false)
+    fun palletScannerDialog_semBotaoModoContinuoExibeFilaERevisaoSempreAtivos() {
         var reviewOpened = false
         val shippedSaida = Movimentacao(
             id = "m_saida_cont",
@@ -1935,10 +1951,8 @@ class ExampleRobolectricTest {
                     scanError = null,
                     movimentacoesMesmoTipo = emptyList(),
                     movimentacoesConhecidas = listOf(shippedSaida),
-                    continuousModeEnabled = continuousEnabled,
-                    onToggleContinuousMode = { continuousEnabled = it },
-                    continuousQueueCount = if (continuousEnabled) 2 else 0,
-                    lastContinuousFeedback = if (continuousEnabled) "Adicionado à fila: SKU 2600040" else null,
+                    continuousQueueCount = 2,
+                    lastContinuousFeedback = "Adicionado à fila: SKU 2600040",
                     onOpenContinuousReview = { reviewOpened = true },
                     initialDetectedBarcode = detected,
                     onClearError = {},
@@ -1955,17 +1969,18 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("scanner_galeria_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("capturar_folha_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("scanner_camera_sistema_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("scanner_modo_continuo_switch").assertIsDisplayed()
-        composeTestRule.onNodeWithContentDescription("Modo contínuo desativado").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("concluir_escaneamento_continuo_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("scanner_modo_continuo_switch").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Modo contínuo desativado").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Modo contínuo ativado").assertDoesNotExist()
 
-        // Ativar ícone de modo contínuo ao lado do flash
-        composeTestRule.onNodeWithTag("scanner_modo_continuo_switch").performClick()
-        composeTestRule.waitForIdle()
-
-        assertTrue(continuousEnabled)
-        composeTestRule.onNodeWithContentDescription("Modo contínuo ativado").assertIsDisplayed()
         composeTestRule.onNodeWithTag("scanner_continuo_feedback_pill").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("revisar_palete_sscc_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Revisar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("usar_palete_sscc_button")
+            .performScrollTo()
+            .assertIsDisplayed()
         composeTestRule.onNodeWithText("Adicionar à fila").assertIsDisplayed()
         composeTestRule.onNodeWithTag("concluir_escaneamento_continuo_button")
             .assertIsDisplayed()
@@ -2421,8 +2436,6 @@ class ExampleRobolectricTest {
                         onSelectTab = {},
                         isScanning = false,
                         scanError = "Falha temporária de rede ao enviar a folha para análise.",
-                        continuousModeEnabled = true,
-                        onToggleContinuousMode = {},
                         continuousQueueCount = 2,
                         lastContinuousFeedback = "Adicionado à fila: SKU 2600040 (6.300 un)",
                         onOpenContinuousReview = {},
@@ -2475,8 +2488,6 @@ class ExampleRobolectricTest {
                     onSelectTab = {},
                     isScanning = false,
                     scanError = "Erro ao processar folha capturada.",
-                    continuousModeEnabled = true,
-                    onToggleContinuousMode = {},
                     continuousQueueCount = 3,
                     lastContinuousFeedback = "Adicionado à fila: SKU 2600040",
                     onOpenContinuousReview = {},
@@ -2808,8 +2819,6 @@ class ExampleRobolectricTest {
                     onSelectTab = {},
                     isScanning = false,
                     scanError = null,
-                    continuousModeEnabled = false,
-                    onToggleContinuousMode = {},
                     continuousQueueCount = 2,
                     backgroundAnalyzingCount = 2,
                     allowCloseWithPendingQueue = true,

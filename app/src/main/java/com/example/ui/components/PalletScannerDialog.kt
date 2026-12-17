@@ -74,7 +74,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -112,7 +111,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -120,7 +118,6 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -130,11 +127,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,8 +179,6 @@ fun PalletScannerDialog(
     movimentacoesConhecidas: List<Movimentacao> = emptyList(),
     catalogoProdutos: List<ProdutoCatalogo> = emptyList(),
     isOnline: Boolean = true,
-    continuousModeEnabled: Boolean = false,
-    onToggleContinuousMode: (Boolean) -> Unit = {},
     continuousQueueCount: Int = 0,
     backgroundAnalyzingCount: Int = 0,
     allowCloseWithPendingQueue: Boolean = false,
@@ -237,7 +227,7 @@ fun PalletScannerDialog(
     val displayedScanError = localCaptureError ?: scanError
 
     LaunchedEffect(isScanning, continuousQueueCount) {
-        if (!isScanning && displayedScanError == null && (continuousModeEnabled || allowCloseWithPendingQueue)) {
+        if (!isScanning && displayedScanError == null) {
             capturedPreviewBitmap = null
         }
     }
@@ -496,7 +486,7 @@ fun PalletScannerDialog(
                         context = context,
                         imageCapture = capture,
                         onCaptured = { bmp ->
-                            capturedPreviewBitmap = if (allowCloseWithPendingQueue || continuousModeEnabled) null else bmp
+                            capturedPreviewBitmap = if (isScanning) bmp else null
                             isCapturingPhoto = false
                             onBitmapCaptured(bmp, detectedBarcode)
                         },
@@ -510,7 +500,7 @@ fun PalletScannerDialog(
                                     val scaled = withContext(Dispatchers.Default) {
                                         prepareBitmapForAnalysis(instantSnapshot)
                                     }
-                                    capturedPreviewBitmap = if (allowCloseWithPendingQueue || continuousModeEnabled) null else scaled
+                                    capturedPreviewBitmap = if (isScanning) scaled else null
                                     isCapturingPhoto = false
                                     onBitmapCaptured(scaled, detectedBarcode)
                                 }
@@ -710,10 +700,7 @@ fun PalletScannerDialog(
                                     }
                                 }
 
-                                ScannerModeAndFlashButtons(
-                                    accentColor = accentColor,
-                                    continuousModeEnabled = continuousModeEnabled,
-                                    onToggleContinuousMode = onToggleContinuousMode,
+                                ScannerFlashButton(
                                     showFlash = hasCameraPermission &&
                                         cameraAvailable &&
                                         cameraControlRef?.cameraInfo?.hasFlashUnit() == true,
@@ -723,6 +710,7 @@ fun PalletScannerDialog(
                                         cameraControlRef?.cameraControl?.enableTorch(flashEnabled)
                                     },
                                     isBusy = isBusy,
+                                    reservePlaceholderWhenHidden = false,
                                 )
                             }
 
@@ -777,7 +765,6 @@ fun PalletScannerDialog(
                             ) {
                                 ScannerStatusAndBanners(
                                     selectedTab = selectedTab,
-                                    continuousModeEnabled = continuousModeEnabled,
                                     backgroundAnalyzingCount = backgroundAnalyzingCount,
                                     lastContinuousFeedback = lastContinuousFeedback,
                                     activeBarcode = detectedBarcode,
@@ -827,7 +814,7 @@ fun PalletScannerDialog(
                                 )
                             }
 
-                            if (continuousModeEnabled || continuousQueueCount > 0 || backgroundAnalyzingCount > 0) {
+                            if (continuousQueueCount > 0 || backgroundAnalyzingCount > 0) {
                                 ScannerContinuousReviewButton(
                                     compact = true,
                                     isBusy = isBusy,
@@ -922,10 +909,7 @@ fun PalletScannerDialog(
                                         }
                                     }
 
-                                    ScannerModeAndFlashButtons(
-                                        accentColor = accentColor,
-                                        continuousModeEnabled = continuousModeEnabled,
-                                        onToggleContinuousMode = onToggleContinuousMode,
+                                    ScannerFlashButton(
                                         showFlash = hasCameraPermission &&
                                             cameraAvailable &&
                                             cameraControlRef?.cameraInfo?.hasFlashUnit() == true,
@@ -935,6 +919,7 @@ fun PalletScannerDialog(
                                             cameraControlRef?.cameraControl?.enableTorch(flashEnabled)
                                         },
                                         isBusy = isBusy,
+                                        reservePlaceholderWhenHidden = true,
                                     )
                                 }
 
@@ -1070,7 +1055,6 @@ fun PalletScannerDialog(
                                     ) {
                                         ScannerStatusAndBanners(
                                             selectedTab = selectedTab,
-                                            continuousModeEnabled = continuousModeEnabled,
                                             backgroundAnalyzingCount = backgroundAnalyzingCount,
                                             lastContinuousFeedback = lastContinuousFeedback,
                                             activeBarcode = activeBarcode,
@@ -1111,7 +1095,7 @@ fun PalletScannerDialog(
                                     else -> 28.dp
                                 }
                                 val showInlineReviewInRow =
-                                    (continuousModeEnabled || continuousQueueCount > 0 || backgroundAnalyzingCount > 0) &&
+                                    (continuousQueueCount > 0 || backgroundAnalyzingCount > 0) &&
                                         isUltraCompactHeight
 
                                 Row(
@@ -1156,7 +1140,7 @@ fun PalletScannerDialog(
                                     }
                                 }
 
-                                if ((continuousModeEnabled || continuousQueueCount > 0 || backgroundAnalyzingCount > 0) && !showInlineReviewInRow) {
+                                if ((continuousQueueCount > 0 || backgroundAnalyzingCount > 0) && !showInlineReviewInRow) {
                                     ScannerContinuousReviewButton(
                                         compact = false,
                                         isBusy = isBusy,
@@ -1269,175 +1253,74 @@ fun PalletScannerDialog(
 }
 
 @Composable
-private fun ScannerModeAndFlashButtons(
-    accentColor: Color,
-    continuousModeEnabled: Boolean,
-    onToggleContinuousMode: (Boolean) -> Unit,
+private fun ScannerFlashButton(
     showFlash: Boolean,
     flashEnabled: Boolean,
     onToggleFlash: () -> Unit,
     isBusy: Boolean,
+    reservePlaceholderWhenHidden: Boolean,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        val continuousTint by animateColorAsState(
-            targetValue = if (continuousModeEnabled) accentColor else Color.White,
+    if (showFlash) {
+        val flashTint by animateColorAsState(
+            targetValue = if (flashEnabled) Color(0xFFFACC15) else Color.White,
             animationSpec = tween(durationMillis = 220),
-            label = "continuous_tint",
+            label = "flash_tint",
         )
-        val continuousBgColor by animateColorAsState(
-            targetValue = if (continuousModeEnabled) {
-                accentColor.copy(alpha = 0.22f)
+        val flashBgColor by animateColorAsState(
+            targetValue = if (flashEnabled) {
+                Color(0xFFFACC15).copy(alpha = 0.22f)
             } else {
                 Color.White.copy(alpha = 0.08f)
             },
             animationSpec = tween(durationMillis = 220),
-            label = "continuous_bg",
+            label = "flash_bg",
         )
-        val continuousScale by animateFloatAsState(
-            targetValue = if (continuousModeEnabled) 1.08f else 1f,
+        val flashScale by animateFloatAsState(
+            targetValue = if (flashEnabled) 1.08f else 1f,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioMediumBouncy,
                 stiffness = Spring.StiffnessMedium,
             ),
-            label = "continuous_scale",
-        )
-        val continuousRotation by animateFloatAsState(
-            targetValue = if (continuousModeEnabled) 180f else 0f,
-            animationSpec = tween(durationMillis = 320),
-            label = "continuous_rotation",
-        )
-        val continuousSlashAlpha by animateFloatAsState(
-            targetValue = if (continuousModeEnabled) 0f else 1f,
-            animationSpec = tween(durationMillis = 200),
-            label = "continuous_slash",
+            label = "flash_scale",
         )
 
         IconButton(
-            onClick = { if (!isBusy) onToggleContinuousMode(!continuousModeEnabled) },
+            onClick = onToggleFlash,
             enabled = !isBusy,
             modifier = Modifier
                 .size(48.dp)
-                .background(continuousBgColor, CircleShape)
-                .semantics {
-                    role = Role.Switch
-                    toggleableState = if (continuousModeEnabled) {
-                        ToggleableState.On
-                    } else {
-                        ToggleableState.Off
-                    }
-                }
-                .testTag("scanner_modo_continuo_switch"),
+                .background(flashBgColor, CircleShape)
+                .testTag("scanner_flash_button"),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(24.dp)
-                    .graphicsLayer {
-                        scaleX = continuousScale
-                        scaleY = continuousScale
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        if (continuousSlashAlpha > 0.01f) {
-                            val inset = size.minDimension * 0.16f
-                            val start = Offset(inset, inset)
-                            val end = Offset(size.width - inset, size.height - inset)
-                            drawLine(
-                                color = Color(0xFF0B1018).copy(alpha = 0.85f * continuousSlashAlpha),
-                                start = start,
-                                end = end,
-                                strokeWidth = 4.2.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
-                            drawLine(
-                                color = Color.White.copy(alpha = continuousSlashAlpha),
-                                start = start,
-                                end = end,
-                                strokeWidth = 2.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
-                        }
-                    },
-            ) {
+            AnimatedContent(
+                targetState = flashEnabled,
+                transitionSpec = {
+                    (fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)))
+                        .togetherWith(fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)))
+                },
+                label = "flash_icon_anim",
+            ) { active ->
                 Icon(
-                    imageVector = Icons.Filled.Autorenew,
-                    contentDescription = if (continuousModeEnabled) {
-                        "Modo contínuo ativado"
-                    } else {
-                        "Modo contínuo desativado"
-                    },
-                    tint = continuousTint,
+                    imageVector = if (active) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                    contentDescription = if (active) "Desligar flash" else "Ligar flash",
+                    tint = flashTint,
                     modifier = Modifier
                         .size(24.dp)
-                        .graphicsLayer { rotationZ = continuousRotation },
+                        .graphicsLayer {
+                            scaleX = flashScale
+                            scaleY = flashScale
+                        },
                 )
             }
         }
-
-        if (showFlash) {
-            val flashTint by animateColorAsState(
-                targetValue = if (flashEnabled) Color(0xFFFACC15) else Color.White,
-                animationSpec = tween(durationMillis = 220),
-                label = "flash_tint",
-            )
-            val flashBgColor by animateColorAsState(
-                targetValue = if (flashEnabled) {
-                    Color(0xFFFACC15).copy(alpha = 0.22f)
-                } else {
-                    Color.White.copy(alpha = 0.08f)
-                },
-                animationSpec = tween(durationMillis = 220),
-                label = "flash_bg",
-            )
-            val flashScale by animateFloatAsState(
-                targetValue = if (flashEnabled) 1.08f else 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium,
-                ),
-                label = "flash_scale",
-            )
-
-            IconButton(
-                onClick = onToggleFlash,
-                enabled = !isBusy,
-                modifier = Modifier
-                    .size(48.dp)
-                    .background(flashBgColor, CircleShape)
-                    .testTag("scanner_flash_button"),
-            ) {
-                AnimatedContent(
-                    targetState = flashEnabled,
-                    transitionSpec = {
-                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)))
-                            .togetherWith(fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)))
-                    },
-                    label = "flash_icon_anim",
-                ) { active ->
-                    Icon(
-                        imageVector = if (active) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
-                        contentDescription = if (active) "Desligar flash" else "Ligar flash",
-                        tint = flashTint,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .graphicsLayer {
-                                scaleX = flashScale
-                                scaleY = flashScale
-                            },
-                    )
-                }
-            }
-        }
+    } else if (reservePlaceholderWhenHidden) {
+        Spacer(modifier = Modifier.size(48.dp))
     }
 }
 
 @Composable
 private fun ScannerStatusAndBanners(
     selectedTab: TipoMovimentacao,
-    continuousModeEnabled: Boolean,
     backgroundAnalyzingCount: Int,
     lastContinuousFeedback: String?,
     activeBarcode: ParsedGs1Barcode?,
@@ -1524,7 +1407,6 @@ private fun ScannerStatusAndBanners(
         LiveBarcodeBanner(
             barcode = activeBarcode,
             selectedTab = selectedTab,
-            continuousModeEnabled = continuousModeEnabled,
             compact = isVeryCompactHeight,
             duplicateMovement = duplicateBySscc,
             matchedMovement = matchedKnownPallet,
@@ -1730,7 +1612,6 @@ private fun ScannerContinuousReviewButton(
 private fun LiveBarcodeBanner(
     barcode: ParsedGs1Barcode,
     selectedTab: TipoMovimentacao,
-    continuousModeEnabled: Boolean,
     compact: Boolean = false,
     duplicateMovement: Movimentacao?,
     matchedMovement: Movimentacao?,
@@ -1849,7 +1730,6 @@ private fun LiveBarcodeBanner(
                     }
 
                     LiveBarcodeActionsRow(
-                        continuousModeEnabled = continuousModeEnabled,
                         onReview = onReview,
                         onQuickSave = onQuickSave,
                     )
@@ -1910,7 +1790,6 @@ private fun LiveBarcodeBanner(
                         }
                     }
                     LiveBarcodeActionsRow(
-                        continuousModeEnabled = continuousModeEnabled,
                         onReview = onReview,
                         onQuickSave = onQuickSave,
                     )
@@ -1971,13 +1850,11 @@ private fun LiveBarcodeBanner(
 
 @Composable
 private fun LiveBarcodeActionsRow(
-    continuousModeEnabled: Boolean,
     onReview: () -> Unit,
     onQuickSave: () -> Unit,
 ) {
-    val quickSaveLabel = if (continuousModeEnabled) "Adicionar à fila" else "Salvar agora"
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        if (!continuousModeEnabled && maxWidth < 290.dp) {
+        if (maxWidth < 290.dp) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1998,7 +1875,7 @@ private fun LiveBarcodeActionsRow(
                         .heightIn(min = 48.dp)
                         .testTag("usar_palete_sscc_button"),
                 ) {
-                    Text(quickSaveLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Adicionar à fila", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         } else {
@@ -2006,16 +1883,14 @@ private fun LiveBarcodeActionsRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!continuousModeEnabled) {
-                    OutlinedButton(
-                        onClick = onReview,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("revisar_palete_sscc_button"),
-                    ) {
-                        Text("Revisar", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                OutlinedButton(
+                    onClick = onReview,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("revisar_palete_sscc_button"),
+                ) {
+                    Text("Revisar", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Button(
                     onClick = onQuickSave,
@@ -2024,7 +1899,7 @@ private fun LiveBarcodeActionsRow(
                         .heightIn(min = 48.dp)
                         .testTag("usar_palete_sscc_button"),
                 ) {
-                    Text(quickSaveLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Adicionar à fila", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

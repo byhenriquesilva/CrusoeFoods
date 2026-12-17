@@ -1816,6 +1816,84 @@ class TurnoLogRepositoryRuleTest : FirestoreEmulatorTestBase() {
         assertEquals(ReadableIdsMigrationSummary(), secondRun)
     }
 
+    @Test
+    fun adicionarMovimentacao_preventDuplicatePallet_comRegistroPaiPendenteOfflineOuRedeOscilanteNaoFalhaComPermissionDenied() = runBlocking {
+        val aliceUid = signInTestUser(ALICE_EMAIL)
+        val offlineStateRepo = TurnoLogRepository(firestore, auth, isOnlineProvider = { false })
+
+        // Simula rede offline ao criar o RegistroDiario (fica apenas no cache/fila local sem ACK do servidor)
+        firestore.disableNetwork().await()
+        val pendingRegId = try {
+            withTimeout(DEFAULT_TIMEOUT_MS) {
+                offlineStateRepo.criarRegistroDiario("2026-12-31", "1º Turno", "Expedição Offline").getOrThrow()
+            }
+        } finally {
+            firestore.enableNetwork().await()
+        }
+
+        // Antes da fila drenar ou mesmo se houver latência, adicionar palete com preventDuplicatePallet = true
+        // deve aguardar a fila/evitar runTransaction prematura e concluir sem PERMISSION_DENIED
+        val onlineRepo = TurnoLogRepository(firestore, auth, isOnlineProvider = { true })
+        val movId = withTimeout(DEFAULT_TIMEOUT_MS) {
+            onlineRepo.adicionarMovimentacao(
+                registroDiarioId = pendingRegId,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "2600181",
+                descricao = "CP RO-170 AT SOL SOJA L. GLUTEN",
+                lote = "L06-337",
+                quantidade = 5880L,
+                numeroPaletes = 1L,
+                palletDetails = PalletDetails(
+                    materiaPrima = "LI611302",
+                    numeroPrensa = "01",
+                    sscc = "378989431633910769",
+                    codigoBarras = "(00)378989431633910769",
+                ),
+                preventDuplicatePallet = true,
+            ).getOrThrow()
+        }
+        assertEquals("pal_sscc_SAIDA_378989431633910769", movId)
+
+        withTimeout(DEFAULT_TIMEOUT_MS) {
+            firestore.waitForPendingWrites().await()
+        }
+        val regServer = firestore.collection("users").document(aliceUid)
+            .collection("registros_diarios").document(pendingRegId)
+            .get(Source.SERVER)
+            .await()
+        val movServer = regServer.reference.collection("movimentacoes").document(movId)
+            .get(Source.SERVER)
+            .await()
+        assertTrue(regServer.exists())
+        assertTrue(movServer.exists())
+
+        // Usuário sem permissão continua recebendo PERMISSION_DENIED mesmo no caminho com preventDuplicatePallet = true
+        signInTestUser(BOB_EMAIL)
+        val bobRepo = TurnoLogRepository(firestore, auth, isOnlineProvider = { true })
+        val unauthorizedResult = withTimeout(DEFAULT_TIMEOUT_MS) {
+            bobRepo.adicionarMovimentacao(
+                registroDiarioId = pendingRegId,
+                tipo = TipoMovimentacao.SAIDA,
+                sku = "2600181",
+                descricao = "CP RO-170 AT SOL SOJA L. GLUTEN",
+                lote = "L06-337",
+                quantidade = 5880L,
+                numeroPaletes = 1L,
+                ownerUserId = aliceUid,
+                palletDetails = PalletDetails(
+                    sscc = "378989431633910770",
+                    codigoBarras = "(00)378989431633910770",
+                ),
+                preventDuplicatePallet = true,
+            )
+        }
+        assertTrue(unauthorizedResult.isFailure)
+        assertEquals(
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+            unauthorizedResult.exceptionOrNull()?.unwrapFirestoreException()?.code,
+        )
+    }
+
     private companion object {
         const val ALICE_EMAIL = "alice.turnolog@test.com"
         const val BOB_EMAIL = "bob.turnolog@test.com"
