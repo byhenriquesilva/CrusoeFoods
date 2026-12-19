@@ -9,6 +9,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import com.example.data.model.DestinoSaida
 import com.example.data.model.Movimentacao
 import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
@@ -111,6 +112,9 @@ data class ContinuousScanItem(
         numeroPrensa = TurnoLogDefaults.DEFAULT_NUMERO_PRENSA,
     ),
     val matchedBySscc: Boolean = false,
+    val retornoRuaId: String = "",
+    val destinoSaida: DestinoSaida = DestinoSaida.PRODUCAO,
+    val observacao: String = "",
     val status: ScanQueueStatus = ScanQueueStatus.READY,
     val analysisError: String? = null,
 ) {
@@ -143,6 +147,9 @@ data class ContinuousScanItem(
         paleteMp = palletDetails.paleteMp,
         sscc = palletDetails.sscc,
         codigoBarras = palletDetails.codigoBarras,
+        estoqueRuaId = retornoRuaId,
+        destinoSaida = if (tipo == TipoMovimentacao.SAIDA) destinoSaida.code else "",
+        observacao = observacao,
     )
 }
 

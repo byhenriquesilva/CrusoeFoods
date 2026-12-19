@@ -11,14 +11,19 @@ import com.example.data.export.ConsolidatedRegistroEntry
 import com.example.data.export.ExportFormat
 import com.example.data.export.ExportedReportFile
 import com.example.data.export.ReportExporter
+import com.example.data.export.filtrarMovimentacoesCaixas
 import com.example.data.model.ContaConectada
 import com.example.data.model.ContaConectadaResumo
 import com.example.data.model.DeletedRegistroSnapshot
+import com.example.data.model.DestinoSaida
 import com.example.data.model.FiltroRegistros
+import com.example.data.model.ItemExcluidoUi
 import com.example.data.model.Movimentacao
+import com.example.data.model.MovimentacaoCaixa
 import com.example.data.model.PalletDetails
 import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.ProdutoCatalogo
+import com.example.data.model.RegistroAuditoria
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
 import com.example.data.model.SetorCadastrado
@@ -27,12 +32,25 @@ import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
 import com.crusoefoods.BuildConfig
+import com.example.data.model.EstadoAcessoConta
+import com.example.data.model.StatusAcessoConta
+import com.example.data.model.AuditoriaServidor
+import com.example.data.model.CaixaEstoque
 import com.example.data.model.CargoPermissao
+import com.example.data.model.CategoriaItem
+import com.example.data.model.RuaDetalheData
+import com.example.data.model.RuaEstoqueResumo
+import com.example.data.model.SaidaEstoqueResultado
+import com.example.data.model.agruparCaixasPorSku
 import com.example.data.model.agruparMovimentacoesPorSkuELote
+import com.example.data.model.calcularEstoqueCaixasPorSku
 import com.example.data.model.construirResumoContasConectadas
 import com.example.data.model.deslocarDataPorPeriodo
 import com.example.data.model.encontrarMovimentacaoDuplicadaParaLancamento
 import com.example.data.model.encontrarPaleteConhecidoPorSscc
+import com.example.data.model.mesclarCategoriasDisponiveis
+import com.example.data.model.normalizarTextoBusca
+import com.example.data.model.validarProdutoNoSetor
 import com.example.data.repository.BackupRestoreSummary
 import com.example.data.repository.TurnoLogRepository
 import com.example.data.scanner.ContinuousScanItem
@@ -119,6 +137,10 @@ class TurnoLogViewModel(
     private val githubRepoPrefKey = "github_update_repo_global"
     private val dismissedUpdateTagPrefKey = "dismissed_update_tag_$currentUserId"
 
+    private val _contaCheckDone = MutableStateFlow(isDev)
+    private val _isAccessActionInProgress = MutableStateFlow(false)
+    val isAccessActionInProgress: StateFlow<Boolean> = _isAccessActionInProgress.asStateFlow()
+
     private val minhaContaDoc: StateFlow<ContaConectada?> =
         if (isDev) {
             MutableStateFlow(null)
@@ -133,6 +155,30 @@ class TurnoLogViewModel(
                     scope = viewModelScope,
                     started = SharingStarted.Eagerly,
                     initialValue = null,
+                )
+        }
+
+    val estadoAcessoConta: StateFlow<EstadoAcessoConta> =
+        if (isDev) {
+            MutableStateFlow(EstadoAcessoConta.AUTORIZADO)
+        } else {
+            combine(minhaContaDoc, _contaCheckDone) { conta, checkDone ->
+                when {
+                    conta != null -> when (conta.resolvedStatusAcesso) {
+                        StatusAcessoConta.AUTORIZADO -> EstadoAcessoConta.AUTORIZADO
+                        StatusAcessoConta.PENDENTE -> EstadoAcessoConta.PENDENTE
+                        StatusAcessoConta.RECUSADO -> EstadoAcessoConta.RECUSADO
+                        StatusAcessoConta.REVOGADO -> EstadoAcessoConta.REVOGADO
+                    }
+                    !checkDone -> EstadoAcessoConta.CARREGANDO
+                    else -> EstadoAcessoConta.PENDENTE
+                }
+            }
+                .distinctUntilChanged()
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.Eagerly,
+                    initialValue = EstadoAcessoConta.CARREGANDO,
                 )
         }
 
@@ -151,14 +197,19 @@ class TurnoLogViewModel(
         }
 
     val canManageOtherAccounts: StateFlow<Boolean> =
-        currentCargo
-            .map { it.canManageOtherAccounts }
-            .distinctUntilChanged()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.Eagerly,
-                initialValue = isDev,
-            )
+        if (isDev) {
+            MutableStateFlow(true)
+        } else {
+            combine(currentCargo, estadoAcessoConta) { cargo, estado ->
+                cargo.canManageOtherAccounts && estado == EstadoAcessoConta.AUTORIZADO
+            }
+                .distinctUntilChanged()
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.Eagerly,
+                    initialValue = false,
+                )
+        }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val contasConectadasDocs: StateFlow<List<ContaConectada>> =
@@ -180,6 +231,56 @@ class TurnoLogViewModel(
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 initialValue = emptyList(),
             )
+
+    val contasGerenciamentoDevState: StateFlow<List<ContaConectada>> = contasConectadasDocs
+
+    val itensExcluidosState: StateFlow<List<ItemExcluidoUi>> =
+        if (isDev) {
+            repository.observeItensExcluidos()
+                .catch { error ->
+                    Log.w(TAG, "Error observing itens excluidos", unwrapFirestoreError(error))
+                    emit(emptyList())
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = emptyList(),
+                )
+        } else {
+            MutableStateFlow(emptyList())
+        }
+
+    val historicoAuditoriaState: StateFlow<List<RegistroAuditoria>> =
+        if (isDev) {
+            repository.observeHistoricoAuditoria()
+                .catch { error ->
+                    Log.w(TAG, "Error observing historico auditoria", unwrapFirestoreError(error))
+                    emit(emptyList())
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = emptyList(),
+                )
+        } else {
+            MutableStateFlow(emptyList())
+        }
+
+    val auditoriaServidorState: StateFlow<List<AuditoriaServidor>> =
+        if (isDev) {
+            repository.observeAuditoriaServidor()
+                .catch { error ->
+                    Log.w(TAG, "Error observing auditoria servidor", unwrapFirestoreError(error))
+                    emit(emptyList())
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = emptyList(),
+                )
+        } else {
+            MutableStateFlow(emptyList())
+        }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val registrosResumoState: StateFlow<UiState<List<RegistroDiarioResumo>>> =
@@ -341,6 +442,53 @@ class TurnoLogViewModel(
                 initialValue = TurnoLogDefaults.setoresPadrao,
             )
 
+    private val _categoriasSeedConcluido = MutableStateFlow(false)
+    private val _categoriasRetryTrigger = MutableStateFlow(0L)
+    private val _categoriasLoadError = MutableStateFlow<String?>(null)
+    val categoriasLoadError: StateFlow<String?> = _categoriasLoadError.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val categoriasFirestore: StateFlow<List<CategoriaItem>> =
+        combine(isOnline, _categoriasRetryTrigger) { online, trigger -> online to trigger }
+            .flatMapLatest {
+                repository.observeCategorias()
+                    .onEach { _categoriasLoadError.value = null }
+                    .retryWhen { cause, attempt ->
+                        val root = unwrapFirestoreError(cause)
+                        if (root is CancellationException || attempt >= 2) {
+                            false
+                        } else {
+                            Log.w(TAG, "Retrying categorias observation (attempt=${attempt + 1})", root)
+                            delay(800L * (attempt + 1))
+                            true
+                        }
+                    }
+                    .catch { error ->
+                        val root = unwrapFirestoreError(error)
+                        Log.w(TAG, "Error observing categorias", root)
+                        _categoriasLoadError.value = "Não foi possível carregar as categorias salvas."
+                        emit(emptyList())
+                    }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    val categoriasDisponiveis: StateFlow<List<CategoriaItem>> =
+        combine(categoriasFirestore, _categoriasSeedConcluido) { categorias, seedConcluido ->
+            mesclarCategoriasDisponiveis(
+                categoriasFirestore = categorias,
+                seedConcluido = seedConcluido,
+            )
+        }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = TurnoLogDefaults.categoriasPadrao,
+            )
+
     private val _periodoSelecionado = MutableStateFlow(
         PeriodoVisualizacao.fromCode(prefs?.getString(periodoPrefKey, null))
     )
@@ -363,6 +511,52 @@ class TurnoLogViewModel(
 
     private val _actionError = MutableStateFlow<String?>(null)
     val actionError: StateFlow<String?> = _actionError.asStateFlow()
+
+    private val _stockSyncMessage = MutableStateFlow<String?>(null)
+    val stockSyncMessage: StateFlow<String?> = _stockSyncMessage.asStateFlow()
+
+    val ruasResumoState: StateFlow<UiState<List<RuaEstoqueResumo>>> =
+        repository.observeRuasComResumo()
+            .map { ruas -> UiState.Success(ruas) as UiState<List<RuaEstoqueResumo>> }
+            .catch { error ->
+                val root = unwrapFirestoreError(error)
+                Log.w(TAG, "Error observing ruas estoque", root)
+                emit(UiState.Error(root.message ?: "Erro ao carregar estoque de caixas."))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading,
+            )
+
+    val estoqueCaixasPorSku: StateFlow<Map<String, Long>> =
+        ruasResumoState
+            .map { state ->
+                val ruas = (state as? UiState.Success)?.data.orEmpty()
+                calcularEstoqueCaixasPorSku(ruas)
+            }
+            .distinctUntilChanged()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyMap(),
+            )
+
+    val movimentacoesCaixas: StateFlow<List<MovimentacaoCaixa>> =
+        repository.observeMovimentacoesCaixas()
+            .catch { error ->
+                val root = unwrapFirestoreError(error)
+                Log.w(TAG, "Error observing movimentacoes_caixas", root)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    private val _estoqueCaixasExportState = MutableStateFlow<ExportUiState>(ExportUiState.Idle)
+    val estoqueCaixasExportState: StateFlow<ExportUiState> = _estoqueCaixasExportState.asStateFlow()
 
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting.asStateFlow()
@@ -439,23 +633,22 @@ class TurnoLogViewModel(
     init {
         viewModelScope.launch {
             repository.registrarContaConectada()
+            _contaCheckDone.value = true
         }
         viewModelScope.launch {
-            combine(isOnline, canManageOtherAccounts) { online, canManage ->
-                online to canManage
+            combine(isOnline, canManageOtherAccounts, estadoAcessoConta) { online, canManage, estado ->
+                Triple(online, canManage, estado)
             }
                 .distinctUntilChanged()
-                .collect { (online, canManage) ->
-                    if (!online) return@collect
+                .collect { (online, canManage, estado) ->
+                    if (!online || estado != EstadoAcessoConta.AUTORIZADO) return@collect
                     startupMigrationMutex.withLock {
                         val legacyKey = "migration_legacy_to_global_v1_done_$currentUserId"
                         val alreadyLegacyMigrated = legacyMigrationCompletedInSession ||
                             (prefs?.getBoolean(legacyKey, false) ?: false)
                         val legacyOk = if (!alreadyLegacyMigrated) {
                             val prodResult = repository.migrarProdutosLocaisParaGlobal()
-                            val setorResult = repository.migrarSetoresLocaisEPadroesParaGlobal()
-                            if (prodResult.isSuccess && setorResult.isSuccess) {
-                                _setoresSeedConcluido.value = true
+                            if (prodResult.isSuccess) {
                                 legacyMigrationCompletedInSession = true
                                 prefs?.edit()?.putBoolean(legacyKey, true)?.apply()
                                 true
@@ -463,12 +656,28 @@ class TurnoLogViewModel(
                                 false
                             }
                         } else {
-                            _setoresSeedConcluido.value = true
                             legacyMigrationCompletedInSession = true
                             true
                         }
 
                         if (!legacyOk) return@withLock
+
+                        if (canManage) {
+                            val adminSeedKey = "migration_admin_seed_v2_done_$currentUserId"
+                            val adminSeedDone = prefs?.getBoolean(adminSeedKey, false) ?: false
+                            if (!adminSeedDone) {
+                                val setorResult = repository.migrarSetoresLocaisEPadroesParaGlobal()
+                                val catResult = repository.migrarCategoriasPadrao()
+                                if (setorResult.isSuccess && catResult.isSuccess) {
+                                    _setoresSeedConcluido.value = true
+                                    _categoriasSeedConcluido.value = true
+                                    prefs?.edit()?.putBoolean(adminSeedKey, true)?.apply()
+                                }
+                            } else {
+                                _setoresSeedConcluido.value = true
+                                _categoriasSeedConcluido.value = true
+                            }
+                        }
 
                         val readableUserKey = "migration_readable_doc_ids_v1_done_$currentUserId"
                         val readableAdminKey = "migration_readable_doc_ids_v1_admin_done_$currentUserId"
@@ -663,11 +872,247 @@ class TurnoLogViewModel(
             )
     }
 
+    fun observeRuaDetalhe(ruaId: String): StateFlow<UiState<RuaDetalheData?>> {
+        val combinedFlow: Flow<UiState<RuaDetalheData?>> = combine(
+            repository.observeRua(ruaId),
+            repository.observeCaixasDaRua(ruaId),
+        ) { rua, caixas ->
+            if (rua == null) {
+                UiState.Success(null)
+            } else {
+                val sortedCaixas = caixas.sortedByDescending { it.lancadoEm ?: com.google.firebase.Timestamp(0, 0) }
+                UiState.Success(
+                    RuaDetalheData(
+                        rua = rua,
+                        caixas = sortedCaixas,
+                        skusAgrupados = agruparCaixasPorSku(sortedCaixas),
+                        totalQuantidade = sortedCaixas.sumOf { it.quantidade },
+                        totalPaletes = sortedCaixas.sumOf { it.numeroPaletes.coerceAtLeast(1L) },
+                    )
+                )
+            }
+        }
+        return combinedFlow
+            .catch { error ->
+                val root = unwrapFirestoreError(error)
+                Log.w(TAG, "Error observing rua detalhe", root)
+                emit(UiState.Error(root.message ?: "Erro ao carregar caixas da rua."))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading,
+            )
+    }
+
+    fun criarRua(
+        nome: String,
+        observacao: String = "",
+        onSuccess: (String) -> Unit = {},
+    ) {
+        if (_isSubmitting.value) return
+        val trimmedNome = nome.trim()
+        val trimmedObs = observacao.trim()
+        if (trimmedNome.length !in TurnoLogLimits.MIN_RUA_NOME_LENGTH..TurnoLogLimits.MAX_RUA_NOME_LENGTH) {
+            _actionError.value = "O nome da rua deve ter entre 1 e ${TurnoLogLimits.MAX_RUA_NOME_LENGTH} caracteres."
+            return
+        }
+        if (trimmedObs.length > TurnoLogLimits.MAX_OBSERVACAO_LENGTH) {
+            _actionError.value = "A observação deve ter no máximo ${TurnoLogLimits.MAX_OBSERVACAO_LENGTH} caracteres."
+            return
+        }
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                repository.criarRua(trimmedNome, trimmedObs)
+                    .onSuccess { newId -> onSuccess(newId) }
+                    .onFailure { err ->
+                        _actionError.value = friendlyActionError(err, "Não foi possível criar a rua.")
+                    }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun atualizarRua(
+        ruaId: String,
+        novoNome: String,
+        novaObservacao: String = "",
+        onSuccess: () -> Unit = {},
+    ) {
+        if (_isSubmitting.value) return
+        val trimmedNome = novoNome.trim()
+        val trimmedObs = novaObservacao.trim()
+        if (trimmedNome.length !in TurnoLogLimits.MIN_RUA_NOME_LENGTH..TurnoLogLimits.MAX_RUA_NOME_LENGTH) {
+            _actionError.value = "O nome da rua deve ter entre 1 e ${TurnoLogLimits.MAX_RUA_NOME_LENGTH} caracteres."
+            return
+        }
+        if (trimmedObs.length > TurnoLogLimits.MAX_OBSERVACAO_LENGTH) {
+            _actionError.value = "A observação deve ter no máximo ${TurnoLogLimits.MAX_OBSERVACAO_LENGTH} caracteres."
+            return
+        }
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                repository.atualizarRua(ruaId, trimmedNome, trimmedObs)
+                    .onSuccess { onSuccess() }
+                    .onFailure { err ->
+                        _actionError.value = friendlyActionError(err, "Não foi possível atualizar a rua.")
+                    }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun excluirRua(
+        ruaId: String,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (_isSubmitting.value) return
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                repository.excluirRua(ruaId)
+                    .onSuccess { onSuccess() }
+                    .onFailure { err ->
+                        _actionError.value = friendlyActionError(err, "Não foi possível excluir a rua.")
+                    }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun adicionarCaixaNaRua(
+        ruaId: String,
+        sku: String,
+        descricao: String,
+        lote: String = "",
+        quantidade: Long,
+        numeroPaletes: Long = 1L,
+        produtoId: String = "",
+        observacao: String = "",
+        onSuccess: () -> Unit = {},
+    ) {
+        if (_isSubmitting.value) return
+        val paletesCount = numeroPaletes.toInt()
+            .coerceIn(1, com.example.data.model.TurnoLogLimits.MAX_PALETES_POR_LANCAMENTO_CAIXAS)
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                repository.adicionarMultiplasCaixasNaRua(
+                    ruaId = ruaId,
+                    sku = sku,
+                    descricao = descricao,
+                    lote = lote,
+                    quantidade = quantidade,
+                    quantidadePaletesLote = paletesCount,
+                    produtoId = produtoId,
+                    observacao = observacao,
+                )
+                    .onSuccess { onSuccess() }
+                    .onFailure { err ->
+                        _actionError.value = friendlyActionError(err, "Não foi possível adicionar caixas na rua.")
+                    }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun duplicarCaixaNaRua(
+        ruaId: String,
+        caixa: CaixaEstoque,
+        onSuccess: (String) -> Unit = {},
+    ) {
+        if (_isSubmitting.value) return
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                repository.adicionarCaixaNaRua(
+                    ruaId = ruaId,
+                    sku = caixa.sku,
+                    descricao = caixa.descricao,
+                    lote = caixa.lote,
+                    quantidade = caixa.quantidade,
+                    numeroPaletes = 1L,
+                    produtoId = caixa.produtoId,
+                    observacao = caixa.observacao,
+                )
+                    .onSuccess { newId -> onSuccess(newId) }
+                    .onFailure { err ->
+                        _actionError.value = friendlyActionError(err, "Não foi possível duplicar o palete de caixas.")
+                    }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun atualizarCaixaDaRua(
+        ruaId: String,
+        caixaId: String,
+        sku: String,
+        descricao: String,
+        lote: String = "",
+        quantidade: Long,
+        numeroPaletes: Long = 1L,
+        produtoId: String = "",
+        observacao: String = "",
+        onSuccess: () -> Unit = {},
+    ) {
+        if (_isSubmitting.value) return
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                repository.atualizarCaixaDaRua(
+                    ruaId = ruaId,
+                    caixaId = caixaId,
+                    sku = sku,
+                    descricao = descricao,
+                    lote = lote,
+                    quantidade = quantidade,
+                    numeroPaletes = numeroPaletes,
+                    produtoId = produtoId,
+                    observacao = observacao,
+                )
+                    .onSuccess { onSuccess() }
+                    .onFailure { err ->
+                        _actionError.value = friendlyActionError(err, "Não foi possível atualizar a entrada de caixas.")
+                    }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun excluirCaixaDaRua(
+        ruaId: String,
+        caixaId: String,
+    ) {
+        viewModelScope.launch {
+            _actionError.value = null
+            repository.excluirCaixaDaRua(ruaId, caixaId)
+                .onFailure { err ->
+                    _actionError.value = friendlyActionError(err, "Não foi possível excluir a entrada de caixas.")
+                }
+        }
+    }
+
     fun criarRegistroDiario(
         dataReferencia: String,
         turno: String,
         setor: String,
         salvarSetorSeNovo: Boolean,
+        categoriasPermitidasNovoSetor: List<String> = emptyList(),
         onCreated: (String) -> Unit,
     ) {
         if (_isSubmitting.value) return
@@ -676,7 +1121,8 @@ class TurnoLogViewModel(
             _actionError.value = "O setor deve ter entre 1 e ${TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH} caracteres."
             return
         }
-        if (salvarSetorSeNovo && trimmedSetor.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+        val canSaveNewSetor = salvarSetorSeNovo && canManageOtherAccounts.value
+        if (canSaveNewSetor && trimmedSetor.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
             _actionError.value =
                 "Para salvar na lista de setores, o nome deve ter no máximo ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
             return
@@ -685,12 +1131,12 @@ class TurnoLogViewModel(
             _isSubmitting.value = true
             _actionError.value = null
             try {
-                if (salvarSetorSeNovo && trimmedSetor.length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
+                if (canSaveNewSetor && trimmedSetor.length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
                     val alreadyExists = setoresCustomizados.value.any {
                         it.nome.trim().equals(trimmedSetor, ignoreCase = true)
                     }
                     if (!alreadyExists) {
-                        repository.cadastrarSetor(trimmedSetor)
+                        repository.cadastrarSetor(trimmedSetor, categoriasPermitidasNovoSetor)
                             .onSuccess { recarregarSetores() }
                     }
                 }
@@ -716,6 +1162,7 @@ class TurnoLogViewModel(
         turno: String,
         setor: String,
         salvarSetorSeNovo: Boolean = false,
+        categoriasPermitidasNovoSetor: List<String> = emptyList(),
         ownerUserId: String = currentUserId,
         onSuccess: () -> Unit,
     ) {
@@ -725,7 +1172,8 @@ class TurnoLogViewModel(
             _actionError.value = "O setor deve ter entre 1 e ${TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH} caracteres."
             return
         }
-        if (salvarSetorSeNovo && trimmedSetor.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
+        val canSaveNewSetor = salvarSetorSeNovo && canManageOtherAccounts.value
+        if (canSaveNewSetor && trimmedSetor.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
             _actionError.value =
                 "Para salvar na lista de setores, o nome deve ter no máximo ${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH} caracteres."
             return
@@ -734,12 +1182,12 @@ class TurnoLogViewModel(
             _isSubmitting.value = true
             _actionError.value = null
             try {
-                if (salvarSetorSeNovo && trimmedSetor.length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
+                if (canSaveNewSetor && trimmedSetor.length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
                     val alreadyExists = setoresCustomizados.value.any {
                         it.nome.trim().equals(trimmedSetor, ignoreCase = true)
                     }
                     if (!alreadyExists) {
-                        repository.cadastrarSetor(trimmedSetor)
+                        repository.cadastrarSetor(trimmedSetor, categoriasPermitidasNovoSetor)
                             .onSuccess { recarregarSetores() }
                     }
                 }
@@ -895,6 +1343,17 @@ class TurnoLogViewModel(
                         resolvedDesc.isNotBlank() &&
                         resolvedScanned.quantidade in TurnoLogLimits.MIN_QUANTIDADE..TurnoLogLimits.MAX_QUANTIDADE
 
+                    val sectorError = validarItemNoSetorDoRegistro(
+                        registroDiarioId = registroDiarioId,
+                        sku = resolvedScanned.referencia,
+                        produtoId = matchedProduto?.id.orEmpty(),
+                        ownerUserId = resolvedOwner,
+                    )
+                    if (sectorError != null) {
+                        _scanError.value = sectorError
+                        return@onSuccess
+                    }
+
                     if (canAutoSave) {
                         val saveResult = repository.adicionarMovimentacao(
                             registroDiarioId = registroDiarioId,
@@ -1006,6 +1465,17 @@ class TurnoLogViewModel(
                     return@launch
                 }
 
+                val sectorError = validarItemNoSetorDoRegistro(
+                    registroDiarioId = registroDiarioId,
+                    sku = merged.referencia,
+                    produtoId = matchedProduto?.id ?: known?.produtoId.orEmpty(),
+                    ownerUserId = resolvedOwner,
+                )
+                if (sectorError != null) {
+                    _scanError.value = sectorError
+                    return@launch
+                }
+
                 val canAutoSave = !forceReviewOnly &&
                     merged.referencia.isNotBlank() &&
                     resolvedDesc.isNotBlank() &&
@@ -1090,6 +1560,9 @@ class TurnoLogViewModel(
         numeroPaletes: Long = 1L,
         produtoId: String = "",
         palletDetails: PalletDetails = PalletDetails(),
+        retornoRuaId: String = "",
+        destinoSaida: DestinoSaida? = null,
+        observacao: String? = null,
     ) {
         releasePendingBackgroundScan(localId)
         val normalizedDetails = palletDetails.copy(
@@ -1109,9 +1582,43 @@ class TurnoLogViewModel(
                         ),
                         produtoId = produtoId,
                         palletDetails = normalizedDetails,
+                        retornoRuaId = retornoRuaId.trim(),
+                        destinoSaida = destinoSaida ?: item.destinoSaida,
+                        observacao = observacao?.trim()?.take(TurnoLogLimits.MAX_OBSERVACAO_LENGTH) ?: item.observacao,
                         status = ScanQueueStatus.READY,
                         analysisError = null,
                     )
+                } else {
+                    item
+                }
+            }
+        }
+    }
+
+    fun atualizarRetornoRuaItemContinuo(
+        localId: String,
+        retornoRuaId: String,
+    ) {
+        val cleaned = retornoRuaId.trim()
+        _continuousScanQueue.update { list ->
+            list.map { item ->
+                if (item.localId == localId) {
+                    item.copy(retornoRuaId = cleaned)
+                } else {
+                    item
+                }
+            }
+        }
+    }
+
+    fun atualizarDestinoSaidaItemContinuo(
+        localId: String,
+        destinoSaida: DestinoSaida,
+    ) {
+        _continuousScanQueue.update { list ->
+            list.map { item ->
+                if (item.localId == localId) {
+                    item.copy(destinoSaida = destinoSaida)
                 } else {
                     item
                 }
@@ -1520,12 +2027,29 @@ class TurnoLogViewModel(
             _isSubmitting.value = true
             _actionError.value = null
             try {
+                for (item in items) {
+                    val sectorError = validarItemNoSetorDoRegistro(
+                        registroDiarioId = registroDiarioId,
+                        sku = item.sku,
+                        produtoId = item.produtoId,
+                        ownerUserId = resolvedOwner,
+                    )
+                    if (sectorError != null) {
+                        _actionError.value = "SKU ${item.sku}: $sectorError"
+                        return@launch
+                    }
+                }
+
                 val existentes = movimentacoesExistentes?.toMutableList()
                     ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
                         .getOrDefault(emptyList())
                         .toMutableList()
 
                 var savedCount = 0
+                var totalBaixadoEstoque = 0L
+                var totalRetornadoEstoque = 0L
+                var caixasSemEstoqueCount = 0
+                val ruasAfetadas = linkedSetOf<String>()
                 for (item in items) {
                     val duplicada = encontrarMovimentacaoDuplicadaParaLancamento(
                         existentes = existentes,
@@ -1542,7 +2066,7 @@ class TurnoLogViewModel(
                         return@launch
                     }
 
-                    val result = repository.adicionarMovimentacao(
+                    val result = repository.adicionarMovimentacaoComResultado(
                         registroDiarioId = registroDiarioId,
                         tipo = item.tipo,
                         sku = item.sku,
@@ -1554,18 +2078,52 @@ class TurnoLogViewModel(
                         palletDetails = item.palletDetails,
                         ownerUserId = resolvedOwner,
                         preventDuplicatePallet = true,
+                        preferredRuaId = item.retornoRuaId.ifBlank { null },
+                        destinoSaida = item.destinoSaida,
+                        observacao = item.observacao,
                     )
-                    val newId = result.getOrElse { err ->
+                    val saidaRes = result.getOrElse { err ->
                         _actionError.value = friendlyActionError(
                             err,
                             "Erro ao adicionar SKU ${item.sku}. Tente confirmar os itens restantes.",
                         )
                         return@launch
                     }
-                    existentes.add(item.toMovimentacao().copy(id = newId))
+                    if (saidaRes.quantidadeBaixada > 0L) {
+                        totalBaixadoEstoque += saidaRes.quantidadeBaixada
+                        ruasAfetadas.addAll(saidaRes.ruasAfetadas)
+                    }
+                    if (item.tipo == TipoMovimentacao.SAIDA &&
+                        saidaRes.isCaixaItem &&
+                        saidaRes.quantidadeBaixada < saidaRes.quantidadeSolicitada
+                    ) {
+                        caixasSemEstoqueCount++
+                    }
+                    if (saidaRes.quantidadeRetornada > 0L) {
+                        totalRetornadoEstoque += saidaRes.quantidadeRetornada
+                        if (saidaRes.retornoRuaNome.isNotBlank()) {
+                            ruasAfetadas.add(saidaRes.retornoRuaNome)
+                        }
+                    }
+                    existentes.add(item.toMovimentacao().copy(id = saidaRes.movimentacaoId))
                     releasePendingBackgroundScan(item.localId)
                     _continuousScanQueue.update { queue -> queue.filterNot { it.localId == item.localId } }
                     savedCount++
+                }
+                val ruasInfo = if (ruasAfetadas.isNotEmpty()) " (${ruasAfetadas.joinToString(", ")})" else ""
+                when {
+                    totalBaixadoEstoque > 0L && caixasSemEstoqueCount > 0 ->
+                        _stockSyncMessage.value =
+                            "Baixa parcial no estoque de caixas: -$totalBaixadoEstoque un$ruasInfo ($caixasSemEstoqueCount item(ns) com estoque insuficiente)."
+                    totalBaixadoEstoque > 0L ->
+                        _stockSyncMessage.value =
+                            "Baixa automática no estoque de caixas: -$totalBaixadoEstoque un$ruasInfo"
+                    caixasSemEstoqueCount > 0 ->
+                        _stockSyncMessage.value =
+                            "Aviso: $caixasSemEstoqueCount caixa(s) sem estoque disponível na aba Caixas (saída salva sem baixa)."
+                    totalRetornadoEstoque > 0L ->
+                        _stockSyncMessage.value =
+                            "Retorno adicionado ao estoque de caixas: +$totalRetornadoEstoque un$ruasInfo"
                 }
                 onSuccess(savedCount)
             } finally {
@@ -1587,6 +2145,9 @@ class TurnoLogViewModel(
         ownerUserId: String = currentUserId,
         checkDuplicatePallet: Boolean = false,
         movimentacoesExistentes: List<Movimentacao>? = null,
+        preferredRuaId: String? = null,
+        destinoSaida: DestinoSaida = DestinoSaida.PRODUCAO,
+        observacao: String = "",
         onSuccess: () -> Unit,
     ) {
         if (_isSubmitting.value) return
@@ -1595,6 +2156,16 @@ class TurnoLogViewModel(
             _isSubmitting.value = true
             _actionError.value = null
             try {
+                val sectorError = validarItemNoSetorDoRegistro(
+                    registroDiarioId = registroDiarioId,
+                    sku = sku,
+                    produtoId = produtoId,
+                    ownerUserId = resolvedOwner,
+                )
+                if (sectorError != null) {
+                    _actionError.value = sectorError
+                    return@launch
+                }
                 if (checkDuplicatePallet) {
                     val existentes = movimentacoesExistentes
                         ?: repository.getMovimentacoes(registroDiarioId, ownerUserId = resolvedOwner)
@@ -1613,7 +2184,7 @@ class TurnoLogViewModel(
                         return@launch
                     }
                 }
-                val result = repository.adicionarMovimentacao(
+                val result = repository.adicionarMovimentacaoComResultado(
                     registroDiarioId = registroDiarioId,
                     tipo = tipo,
                     sku = sku,
@@ -1625,8 +2196,14 @@ class TurnoLogViewModel(
                     palletDetails = palletDetails,
                     ownerUserId = resolvedOwner,
                     preventDuplicatePallet = checkDuplicatePallet,
+                    preferredRuaId = preferredRuaId,
+                    destinoSaida = destinoSaida,
+                    observacao = observacao,
                 )
-                result.onSuccess {
+                result.onSuccess { saidaRes ->
+                    formatarMensagemEstoque(saidaRes, sku)?.let { msg ->
+                        _stockSyncMessage.value = msg
+                    }
                     onSuccess()
                 }.onFailure { err ->
                     _actionError.value = friendlyActionError(err, "Não foi possível salvar o lançamento.")
@@ -1644,11 +2221,22 @@ class TurnoLogViewModel(
         onSuccess: (String) -> Unit = {},
     ) {
         if (_isSubmitting.value) return
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
         viewModelScope.launch {
             _isSubmitting.value = true
             _actionError.value = null
             try {
-                val result = repository.adicionarMovimentacao(
+                val sectorError = validarItemNoSetorDoRegistro(
+                    registroDiarioId = registroDiarioId,
+                    sku = movimentacao.sku,
+                    produtoId = movimentacao.produtoId,
+                    ownerUserId = resolvedOwner,
+                )
+                if (sectorError != null) {
+                    _actionError.value = sectorError
+                    return@launch
+                }
+                val result = repository.adicionarMovimentacaoComResultado(
                     registroDiarioId = registroDiarioId,
                     tipo = TipoMovimentacao.fromCode(movimentacao.tipo),
                     sku = movimentacao.sku,
@@ -1661,10 +2249,16 @@ class TurnoLogViewModel(
                     ),
                     produtoId = movimentacao.produtoId,
                     palletDetails = movimentacao.palletDetails,
-                    ownerUserId = ownerUserId.ifBlank { currentUserId },
+                    ownerUserId = resolvedOwner,
+                    preferredRuaId = movimentacao.estoqueRuaId.ifBlank { null },
+                    destinoSaida = movimentacao.resolvedDestinoSaida(),
+                    observacao = movimentacao.observacao,
                 )
-                result.onSuccess { newMovId ->
-                    onSuccess(newMovId)
+                result.onSuccess { saidaRes ->
+                    formatarMensagemEstoque(saidaRes, movimentacao.sku)?.let { msg ->
+                        _stockSyncMessage.value = msg
+                    }
+                    onSuccess(saidaRes.movimentacaoId)
                 }.onFailure { err ->
                     _actionError.value = err.localizedMessage ?: "Não foi possível duplicar o item."
                 }
@@ -1685,13 +2279,27 @@ class TurnoLogViewModel(
         produtoId: String = "",
         palletDetails: PalletDetails = PalletDetails(),
         ownerUserId: String = currentUserId,
+        preferredRuaId: String? = null,
+        destinoSaida: DestinoSaida = DestinoSaida.PRODUCAO,
+        observacao: String = "",
         onSuccess: () -> Unit,
     ) {
         if (_isSubmitting.value) return
+        val resolvedOwner = ownerUserId.ifBlank { currentUserId }
         viewModelScope.launch {
             _isSubmitting.value = true
             _actionError.value = null
             try {
+                val sectorError = validarItemNoSetorDoRegistro(
+                    registroDiarioId = registroDiarioId,
+                    sku = sku,
+                    produtoId = produtoId,
+                    ownerUserId = resolvedOwner,
+                )
+                if (sectorError != null) {
+                    _actionError.value = sectorError
+                    return@launch
+                }
                 val result = repository.atualizarMovimentacao(
                     registroDiarioId = registroDiarioId,
                     movimentacaoId = movimentacaoId,
@@ -1702,7 +2310,10 @@ class TurnoLogViewModel(
                     numeroPaletes = numeroPaletes,
                     produtoId = produtoId,
                     palletDetails = palletDetails,
-                    ownerUserId = ownerUserId.ifBlank { currentUserId },
+                    ownerUserId = resolvedOwner,
+                    preferredRuaId = preferredRuaId,
+                    destinoSaida = destinoSaida,
+                    observacao = observacao,
                 )
                 result.onSuccess {
                     onSuccess()
@@ -1733,10 +2344,26 @@ class TurnoLogViewModel(
         }
     }
 
-    fun cadastrarProduto(sku: String, nomeItem: String, onSuccess: () -> Unit) {
+    fun cadastrarProduto(
+        sku: String,
+        nomeItem: String,
+        categoriaId: String = "",
+        categoriaNome: String = "",
+        onSuccess: () -> Unit,
+    ) {
         if (_isSubmitting.value) return
         val trimmedSku = sku.trim()
         val trimmedNome = nomeItem.trim()
+        val trimmedCatId = categoriaId.trim()
+        val resolvedCatNome = if (trimmedCatId.isNotBlank() && categoriaNome.isBlank()) {
+            categoriasDisponiveis.value.firstOrNull { it.id == trimmedCatId }?.nome.orEmpty()
+        } else {
+            categoriaNome.trim()
+        }
+        if ((trimmedCatId.isNotBlank() || resolvedCatNome.isNotBlank()) && !canManageOtherAccounts.value) {
+            _actionError.value = "Somente contas DEV ou ADMIN podem definir categorias de produtos."
+            return
+        }
         if (trimmedSku.isBlank() || trimmedNome.isBlank()) {
             _actionError.value = "Informe o SKU e o Nome do Item."
             return
@@ -1757,7 +2384,12 @@ class TurnoLogViewModel(
             _isSubmitting.value = true
             _actionError.value = null
             try {
-                repository.cadastrarProduto(trimmedSku, trimmedNome)
+                repository.cadastrarProduto(
+                    sku = trimmedSku,
+                    nomeItem = trimmedNome,
+                    categoriaId = trimmedCatId,
+                    categoriaNome = resolvedCatNome,
+                )
                     .onSuccess { onSuccess() }
                     .onFailure { err ->
                         _actionError.value = err.localizedMessage ?: "Não foi possível cadastrar o produto."
@@ -1772,6 +2404,8 @@ class TurnoLogViewModel(
         produto: ProdutoCatalogo,
         novoSku: String,
         novoNomeItem: String,
+        novaCategoriaId: String? = null,
+        novaCategoriaNome: String? = null,
         onSuccess: () -> Unit,
     ) {
         if (_isSubmitting.value) return
@@ -1800,11 +2434,28 @@ class TurnoLogViewModel(
             _actionError.value = "Já existe outro produto cadastrado com o SKU $trimmedSku."
             return
         }
+        val effectiveCatId = if (canManageOtherAccounts.value) novaCategoriaId?.trim() else null
+        val effectiveCatNome = if (canManageOtherAccounts.value) {
+            when {
+                effectiveCatId == null -> null
+                effectiveCatId.isBlank() -> ""
+                !novaCategoriaNome.isNullOrBlank() -> novaCategoriaNome.trim()
+                else -> categoriasDisponiveis.value.firstOrNull { it.id == effectiveCatId }?.nome.orEmpty()
+            }
+        } else {
+            null
+        }
         viewModelScope.launch {
             _isSubmitting.value = true
             _actionError.value = null
             try {
-                repository.atualizarProduto(produto, trimmedSku, trimmedNome)
+                repository.atualizarProduto(
+                    produto = produto,
+                    novoSku = trimmedSku,
+                    novoNomeItem = trimmedNome,
+                    novaCategoriaId = effectiveCatId,
+                    novaCategoriaNome = effectiveCatNome,
+                )
                     .onSuccess { onSuccess() }
                     .onFailure { err ->
                         _actionError.value = err.localizedMessage ?: "Não foi possível atualizar o produto."
@@ -1825,12 +2476,111 @@ class TurnoLogViewModel(
         }
     }
 
+    fun recarregarCategorias() {
+        _categoriasLoadError.value = null
+        _categoriasRetryTrigger.update { it + 1L }
+    }
+
+    fun cadastrarCategoria(
+        nome: String,
+        contaEstoqueCaixas: Boolean = false,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (!canManageOtherAccounts.value) {
+            _actionError.value = "Somente contas DEV ou ADMIN podem criar categorias."
+            return
+        }
+        val trimmed = nome.trim()
+        if (trimmed.length < TurnoLogLimits.MIN_CATEGORIA_NOME_LENGTH) {
+            _actionError.value = "Informe pelo menos ${TurnoLogLimits.MIN_CATEGORIA_NOME_LENGTH} caracteres para a categoria."
+            return
+        }
+        if (trimmed.length > TurnoLogLimits.MAX_CATEGORIA_NOME_LENGTH) {
+            _actionError.value = "A categoria deve ter no máximo ${TurnoLogLimits.MAX_CATEGORIA_NOME_LENGTH} caracteres."
+            return
+        }
+        val exists = categoriasDisponiveis.value.any { normalizarTextoBusca(it.nome) == normalizarTextoBusca(trimmed) }
+        if (exists) {
+            _actionError.value = "Esta categoria já existe."
+            return
+        }
+        viewModelScope.launch {
+            _actionError.value = null
+            repository.cadastrarCategoria(trimmed, contaEstoqueCaixas)
+                .onSuccess {
+                    if (_categoriasLoadError.value != null) recarregarCategorias()
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    _actionError.value = friendlyActionError(err, "Não foi possível criar a categoria.")
+                }
+        }
+    }
+
+    fun atualizarCategoria(
+        categoriaId: String,
+        novoNome: String,
+        contaEstoqueCaixas: Boolean,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (!canManageOtherAccounts.value) {
+            _actionError.value = "Somente contas DEV ou ADMIN podem editar categorias."
+            return
+        }
+        val trimmed = novoNome.trim()
+        if (trimmed.length < TurnoLogLimits.MIN_CATEGORIA_NOME_LENGTH) {
+            _actionError.value = "Informe pelo menos ${TurnoLogLimits.MIN_CATEGORIA_NOME_LENGTH} caracteres para a categoria."
+            return
+        }
+        if (trimmed.length > TurnoLogLimits.MAX_CATEGORIA_NOME_LENGTH) {
+            _actionError.value = "A categoria deve ter no máximo ${TurnoLogLimits.MAX_CATEGORIA_NOME_LENGTH} caracteres."
+            return
+        }
+        val exists = categoriasDisponiveis.value.any {
+            it.id != categoriaId && normalizarTextoBusca(it.nome) == normalizarTextoBusca(trimmed)
+        }
+        if (exists) {
+            _actionError.value = "Já existe outra categoria com este nome."
+            return
+        }
+        viewModelScope.launch {
+            _actionError.value = null
+            repository.atualizarCategoria(categoriaId, trimmed, contaEstoqueCaixas)
+                .onSuccess { onSuccess() }
+                .onFailure { err ->
+                    _actionError.value = friendlyActionError(err, "Não foi possível atualizar a categoria.")
+                }
+        }
+    }
+
+    fun excluirCategoria(categoriaId: String) {
+        if (!canManageOtherAccounts.value) {
+            _actionError.value = "Somente contas DEV ou ADMIN podem excluir categorias."
+            return
+        }
+        viewModelScope.launch {
+            _actionError.value = null
+            repository.excluirCategoria(categoriaId)
+                .onFailure { err ->
+                    _actionError.value = friendlyActionError(err, "Não foi possível excluir a categoria.")
+                }
+        }
+    }
+
     fun recarregarSetores() {
         _setoresLoadError.value = null
         _setoresRetryTrigger.update { it + 1L }
     }
 
-    fun cadastrarSetor(nome: String, onSuccess: () -> Unit = {}) {
+    fun cadastrarSetor(
+        nome: String,
+        categoriasPermitidas: List<String> = emptyList(),
+        onSuccess: () -> Unit = {},
+    ) {
+        if (!canManageOtherAccounts.value) {
+            _actionError.value = "Somente contas DEV ou ADMIN podem cadastrar setores."
+            return
+        }
         val trimmed = nome.trim()
         if (trimmed.length < TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
             _actionError.value = "Informe pelo menos ${TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH} caracteres para o setor."
@@ -1847,7 +2597,7 @@ class TurnoLogViewModel(
         }
         viewModelScope.launch {
             _actionError.value = null
-            repository.cadastrarSetor(trimmed)
+            repository.cadastrarSetor(trimmed, categoriasPermitidas)
                 .onSuccess {
                     if (_setoresLoadError.value != null) {
                         recarregarSetores()
@@ -1865,7 +2615,16 @@ class TurnoLogViewModel(
         }
     }
 
-    fun atualizarSetor(setorId: String, novoNome: String, onSuccess: () -> Unit = {}) {
+    fun atualizarSetor(
+        setorId: String,
+        novoNome: String,
+        categoriasPermitidas: List<String>? = null,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (!canManageOtherAccounts.value) {
+            _actionError.value = "Somente contas DEV ou ADMIN podem editar setores."
+            return
+        }
         val trimmed = novoNome.trim()
         if (trimmed.length < TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH) {
             _actionError.value = "Informe pelo menos ${TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH} caracteres para o setor."
@@ -1884,7 +2643,7 @@ class TurnoLogViewModel(
         }
         viewModelScope.launch {
             _actionError.value = null
-            repository.atualizarSetor(setorId, trimmed)
+            repository.atualizarSetor(setorId, trimmed, categoriasPermitidas)
                 .onSuccess { onSuccess() }
                 .onFailure { err ->
                     val firestoreErr = unwrapFirestoreError(err) as? FirebaseFirestoreException
@@ -1898,6 +2657,10 @@ class TurnoLogViewModel(
     }
 
     fun excluirSetor(setorId: String) {
+        if (!canManageOtherAccounts.value) {
+            _actionError.value = "Somente contas DEV ou ADMIN podem remover setores."
+            return
+        }
         viewModelScope.launch {
             _actionError.value = null
             repository.excluirSetor(setorId)
@@ -1910,6 +2673,64 @@ class TurnoLogViewModel(
                     }
                 }
         }
+    }
+
+    private suspend fun validarItemNoSetorDoRegistro(
+        registroDiarioId: String,
+        sku: String,
+        produtoId: String,
+        ownerUserId: String,
+    ): String? {
+        val loadedReg = (registrosResumoState.value as? UiState.Success)?.data
+            ?.firstOrNull { it.registro.id == registroDiarioId }
+            ?.registro
+            ?: repository.getRegistroDiario(registroDiarioId, ownerUserId = ownerUserId).getOrNull()
+        val setor = loadedReg?.setor?.trim().orEmpty()
+        if (setor.isBlank()) return null
+        return validarProdutoNoSetor(
+            setor = setor,
+            sku = sku,
+            produtoId = produtoId,
+            setoresCadastrados = setoresCustomizados.value,
+            catalogoProdutos = produtosCatalogo.value,
+            categorias = categoriasDisponiveis.value,
+            estoqueCaixasPorSku = estoqueCaixasPorSku.value,
+        )
+    }
+
+    private fun formatarMensagemEstoque(
+        res: SaidaEstoqueResultado,
+        sku: String,
+    ): String? {
+        if (res.quantidadeRetornada > 0L) {
+            val ruaInfo = if (res.retornoRuaNome.isNotBlank()) " na ${res.retornoRuaNome}" else ""
+            return "Retorno adicionado ao estoque de caixas: +${res.quantidadeRetornada} un$ruaInfo"
+        }
+        if (res.isCaixaItem && res.quantidadeSolicitada > 0L) {
+            val ruasInfo = if (res.ruasAfetadas.isNotEmpty()) {
+                " (${res.ruasAfetadas.joinToString(", ")})"
+            } else {
+                ""
+            }
+            return when {
+                res.estoqueDisponivelAntes <= 0L ->
+                    "Aviso: SKU ${sku.trim()} sem estoque disponível na aba Caixas (saída salva sem baixa)."
+                res.quantidadeBaixada < res.quantidadeSolicitada ->
+                    "Estoque insuficiente na aba Caixas: baixado ${res.quantidadeBaixada} de ${res.quantidadeSolicitada} un$ruasInfo."
+                res.quantidadeBaixada > 0L ->
+                    "Baixa automática no estoque de caixas: -${res.quantidadeBaixada} un$ruasInfo"
+                else -> null
+            }
+        }
+        if (res.quantidadeBaixada > 0L) {
+            val ruasInfo = if (res.ruasAfetadas.isNotEmpty()) {
+                " (${res.ruasAfetadas.joinToString(", ")})"
+            } else {
+                ""
+            }
+            return "Baixa automática no estoque de caixas: -${res.quantidadeBaixada} un$ruasInfo"
+        }
+        return null
     }
 
     fun atualizarCargoConta(
@@ -1942,6 +2763,82 @@ class TurnoLogViewModel(
                         } else {
                             err.localizedMessage ?: "Não foi possível atualizar a permissão."
                         }
+                    }
+            } finally {
+                if (_updatingCargoUserId.value == targetUserId) {
+                    _updatingCargoUserId.value = null
+                }
+            }
+        }
+    }
+
+    fun verificarAutorizacaoConta() {
+        if (isDev || _isAccessActionInProgress.value) return
+        viewModelScope.launch {
+            _actionError.value = null
+            _isAccessActionInProgress.value = true
+            try {
+                repository.registrarContaConectada()
+                    .onFailure { err ->
+                        _actionError.value = err.localizedMessage ?: "Não foi possível verificar o status da conta."
+                    }
+                _contaCheckDone.value = true
+            } finally {
+                _isAccessActionInProgress.value = false
+            }
+        }
+    }
+
+    fun solicitarAcessoNovamente() {
+        if (isDev || _isAccessActionInProgress.value) return
+        viewModelScope.launch {
+            _actionError.value = null
+            _isAccessActionInProgress.value = true
+            try {
+                repository.solicitarAcessoNovamente()
+                    .onFailure { err ->
+                        _actionError.value = err.localizedMessage ?: "Não foi possível reenviar a solicitação."
+                    }
+            } finally {
+                _isAccessActionInProgress.value = false
+            }
+        }
+    }
+
+    fun atualizarStatusAcessoConta(
+        targetUserId: String,
+        novoStatus: StatusAcessoConta,
+        fallbackNome: String = "",
+        fallbackEmail: String = "",
+        onSuccess: (String) -> Unit = {},
+    ) {
+        if (!isDev) {
+            _actionError.value = "Somente a conta DEV pode gerenciar acessos."
+            return
+        }
+        if (_updatingCargoUserId.value == targetUserId) return
+        viewModelScope.launch {
+            _actionError.value = null
+            _updatingCargoUserId.value = targetUserId
+            try {
+                repository.atualizarStatusAcessoConta(
+                    targetUserId = targetUserId,
+                    novoStatus = novoStatus,
+                    fallbackNome = fallbackNome,
+                    fallbackEmail = fallbackEmail,
+                )
+                    .onSuccess {
+                        val nome = fallbackNome.ifBlank { fallbackEmail }.ifBlank { "Conta" }
+                        val msg = when (novoStatus) {
+                            StatusAcessoConta.AUTORIZADO -> "Acesso de $nome autorizado!"
+                            StatusAcessoConta.RECUSADO -> "Solicitação de $nome recusada."
+                            StatusAcessoConta.REVOGADO -> "Acesso de $nome restringido com segurança."
+                            StatusAcessoConta.PENDENTE -> "Status de $nome voltou para pendente."
+                        }
+                        onSuccess(msg)
+                    }
+                    .onFailure { err ->
+                        _actionError.value = err.localizedMessage ?: "Não foi possível atualizar o acesso."
                     }
             } finally {
                 if (_updatingCargoUserId.value == targetUserId) {
@@ -2019,6 +2916,41 @@ class TurnoLogViewModel(
                     )
                 }
             }
+        }
+    }
+
+    fun restaurarItemExcluido(
+        item: ItemExcluidoUi,
+        reaplicarEstoque: Boolean = true,
+        onSuccess: (String) -> Unit = {},
+    ) {
+        if (!isDev) return
+        viewModelScope.launch {
+            _actionError.value = null
+            repository.restaurarItemExcluido(item, reaplicarEstoque = reaplicarEstoque)
+                .onSuccess { message ->
+                    onSuccess(message)
+                }
+                .onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Não foi possível restaurar o item."
+                }
+        }
+    }
+
+    fun reverterAlteracaoAuditoria(
+        auditoria: RegistroAuditoria,
+        onSuccess: (String) -> Unit = {},
+    ) {
+        if (!isDev) return
+        viewModelScope.launch {
+            _actionError.value = null
+            repository.reverterAlteracaoAuditoria(auditoria)
+                .onSuccess {
+                    onSuccess("Alteração em \"${auditoria.titulo}\" revertida com sucesso!")
+                }
+                .onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Não foi possível reverter a alteração."
+                }
         }
     }
 
@@ -2197,8 +3129,86 @@ class TurnoLogViewModel(
         _actionError.value = null
     }
 
+    fun clearStockSyncMessage() {
+        _stockSyncMessage.value = null
+    }
+
     fun clearExportState() {
         _exportState.value = ExportUiState.Idle
+    }
+
+    fun clearEstoqueCaixasExportState() {
+        _estoqueCaixasExportState.value = ExportUiState.Idle
+    }
+
+    fun transferirCaixaEntreRuas(
+        origemRuaId: String,
+        destinoRuaId: String,
+        caixaId: String,
+        onSuccess: (String) -> Unit = {},
+    ) {
+        if (_isSubmitting.value) return
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            _actionError.value = null
+            try {
+                repository.transferirCaixaEntreRuas(
+                    origemRuaId = origemRuaId,
+                    destinoRuaId = destinoRuaId,
+                    caixaId = caixaId,
+                ).onSuccess { destinoNome ->
+                    _stockSyncMessage.value = "Palete transferido para $destinoNome."
+                    onSuccess(destinoNome)
+                }.onFailure { err ->
+                    _actionError.value = friendlyActionError(err, "Não foi possível transferir o palete.")
+                }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun exportarRelatorioEstoqueCaixasExcel(
+        context: Context,
+        scope: ConsolidatedExportScope,
+        anchorDateIso: String,
+        targetContaUserId: String? = null,
+        contaEscopoLabel: String? = null,
+    ) {
+        if (_estoqueCaixasExportState.value is ExportUiState.Exporting) return
+        val ruas = (ruasResumoState.value as? UiState.Success)?.data.orEmpty()
+        val movsFiltradas = filtrarMovimentacoesCaixas(
+            movimentacoes = movimentacoesCaixas.value,
+            scope = scope,
+            anchorIso = anchorDateIso,
+            targetContaUserId = targetContaUserId,
+        )
+        _estoqueCaixasExportState.value = ExportUiState.Exporting
+        viewModelScope.launch {
+            try {
+                val exportResult = ReportExporter.exportEstoqueCaixasExcelToDevice(
+                    context = context,
+                    scope = scope,
+                    anchorDateIso = anchorDateIso,
+                    ruasResumo = ruas,
+                    movimentacoes = movsFiltradas,
+                    contaEscopoLabel = contaEscopoLabel,
+                )
+                exportResult.onSuccess { exported ->
+                    _estoqueCaixasExportState.value = ExportUiState.Success(exported)
+                }.onFailure { err ->
+                    _estoqueCaixasExportState.value = ExportUiState.Error(
+                        err.localizedMessage ?: "Não foi possível gerar o relatório Excel do estoque."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _estoqueCaixasExportState.value = ExportUiState.Error(
+                    e.localizedMessage ?: "Erro ao exportar relatório de estoque."
+                )
+            }
+        }
     }
 
     fun exportarRelatorioRegistroDiario(

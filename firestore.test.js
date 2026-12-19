@@ -33,9 +33,27 @@ after(async () => {
   }
 });
 
+async function seedAccount(uid, overrides = {}) {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const bypassDb = context.firestore();
+    await bypassDb.doc(`contas_conectadas/${uid}`).set({
+      userId: uid,
+      nome: overrides.nome || uid,
+      email: overrides.email || `${uid}@test.com`,
+      cargo: overrides.cargo || "USUARIO",
+      ultimoAcessoEm: new Date(Date.now() - 2000),
+      ...(overrides.omitStatusAcesso
+        ? {}
+        : { statusAcesso: overrides.statusAcesso || "AUTORIZADO" }),
+    });
+  });
+}
+
 beforeEach(async () => {
   if (testEnv) {
     await testEnv.clearFirestore();
+    await seedAccount(ALICE_UID, { nome: "Alice", email: "alice@test.com" });
+    await seedAccount(BOB_UID, { nome: "Bob", email: "bob@test.com" });
   }
 });
 
@@ -292,8 +310,20 @@ test("Unauthenticated user denied on global /produtos; any signed-in user can re
     })
   );
 
-  // Bob can delete the global product
-  await assertSucceeds(bobDb.doc("produtos/prod_global_1").delete());
+  // Regular user Bob cannot physically delete global product (DEV only)
+  await assertFails(bobDb.doc("produtos/prod_global_1").delete());
+
+  // Bob can soft-delete the global product
+  await assertSucceeds(
+    bobDb.doc("produtos/prod_global_1").update({
+      excluido: true,
+      excluidoEm: new Date(Date.now() - 1000),
+      excluidoPorUid: BOB_UID,
+      excluidoPorNome: "Bob",
+      excluidoPorEmail: "bob@test.com",
+      atualizadoEm: new Date(Date.now() - 1000),
+    })
+  );
 });
 
 test("Legacy per-user /users/{userId}/produtos remains owner-only for migration", async () => {
@@ -488,6 +518,7 @@ test("Unverified email spoofing admin email and regular users are denied collect
 });
 
 test("Connected accounts /contas_conectadas/{userId}: owner creates USUARIO/DEV only, DEV assigns ADMIN/USUARIO, DEV/ADMIN can list", async () => {
+  await testEnv.clearFirestore();
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
@@ -499,7 +530,9 @@ test("Connected accounts /contas_conectadas/{userId}: owner creates USUARIO/DEV 
       nome: "Alice",
       email: "alice@test.com",
       cargo: "USUARIO",
-      ultimoAcessoEm: new Date(),
+      statusAcesso: "PENDENTE",
+      solicitadoEm: new Date(Date.now() - 1000),
+      ultimoAcessoEm: new Date(Date.now() - 1000),
     })
   );
 
@@ -510,39 +543,63 @@ test("Connected accounts /contas_conectadas/{userId}: owner creates USUARIO/DEV 
       nome: "Alice",
       email: "alice@test.com",
       cargo: "ADMIN",
-      ultimoAcessoEm: new Date(),
+      statusAcesso: "PENDENTE",
+      solicitadoEm: new Date(Date.now() - 1000),
+      ultimoAcessoEm: new Date(Date.now() - 1000),
     })
   );
 
-  // Alice creates her own doc as USUARIO
+  // Regular user cannot self-authorize on create
+  await assertFails(
+    aliceDb.doc(`contas_conectadas/${ALICE_UID}`).set({
+      userId: ALICE_UID,
+      nome: "Alice",
+      email: "alice@test.com",
+      cargo: "USUARIO",
+      statusAcesso: "AUTORIZADO",
+      ultimoAcessoEm: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Alice creates her own doc as USUARIO with statusAcesso PENDENTE
   await assertSucceeds(
     aliceDb.doc(`contas_conectadas/${ALICE_UID}`).set({
       userId: ALICE_UID,
       nome: "Alice",
       email: "alice@test.com",
       cargo: "USUARIO",
-      ultimoAcessoEm: new Date(),
+      statusAcesso: "PENDENTE",
+      solicitadoEm: new Date(Date.now() - 1000),
+      ultimoAcessoEm: new Date(Date.now() - 1000),
     })
   );
   await assertSucceeds(aliceDb.doc(`contas_conectadas/${ALICE_UID}`).get());
 
-  // Alice cannot escalate her own cargo to ADMIN
+  // Alice cannot escalate her own cargo to ADMIN or self-authorize
   await assertFails(
     aliceDb.doc(`contas_conectadas/${ALICE_UID}`).update({
       cargo: "ADMIN",
     })
   );
+  await assertFails(
+    aliceDb.doc(`contas_conectadas/${ALICE_UID}`).update({
+      statusAcesso: "AUTORIZADO",
+    })
+  );
 
-  // Bob creates his own doc, cannot read Alice's or list collection
+  // Bob creates his own doc as PENDENTE, cannot read Alice's or list collection
   await assertSucceeds(
     bobDb.doc(`contas_conectadas/${BOB_UID}`).set({
       userId: BOB_UID,
       nome: "Bob",
       email: "bob@test.com",
       cargo: "USUARIO",
-      ultimoAcessoEm: new Date(),
+      statusAcesso: "PENDENTE",
+      solicitadoEm: new Date(Date.now() - 1000),
+      ultimoAcessoEm: new Date(Date.now() - 1000),
     })
   );
+  await assertSucceeds(bobDb.doc(`contas_conectadas/${BOB_UID}`).get());
   await assertFails(bobDb.doc(`contas_conectadas/${ALICE_UID}`).get());
   await assertFails(bobDb.collection("contas_conectadas").get());
   await assertFails(
@@ -551,7 +608,9 @@ test("Connected accounts /contas_conectadas/{userId}: owner creates USUARIO/DEV 
       nome: "Spoof",
       email: "bob@test.com",
       cargo: "USUARIO",
-      ultimoAcessoEm: new Date(),
+      statusAcesso: "PENDENTE",
+      solicitadoEm: new Date(Date.now() - 1000),
+      ultimoAcessoEm: new Date(Date.now() - 1000),
     })
   );
 
@@ -696,13 +755,15 @@ test("Promoted ADMIN can read/edit/delete other accounts' records & movements, b
     throw new Error("Expected ADMIN to read collectionGroup registros_diarios");
   }
 
-  // Promoted ADMIN can edit & delete Bob's record and movement
+  // Promoted ADMIN can edit Bob's record and movement, and cannot physically delete (DEV only)
   const bobRegRef = aliceAdminDb.doc(`users/${BOB_UID}/registros_diarios/reg_bob_admin_test`);
   const bobMovRef = aliceAdminDb.doc(`users/${BOB_UID}/registros_diarios/reg_bob_admin_test/movimentacoes/mov_bob_1`);
-  await assertSucceeds(bobRegRef.update({ setor: "Encaixotamento", atualizadoEm: new Date() }));
+  await assertSucceeds(bobRegRef.update({ setor: "Encaixotamento", atualizadoEm: new Date(Date.now() - 1000) }));
   await assertSucceeds(bobMovRef.update({ quantidade: 220 }));
-  await assertSucceeds(bobMovRef.delete());
-  await assertSucceeds(bobRegRef.delete());
+  await assertFails(bobMovRef.delete());
+  await assertFails(bobRegRef.delete());
+  await assertSucceeds(bobMovRef.update({ excluido: true, excluidoEm: new Date(Date.now() - 1000) }));
+  await assertSucceeds(bobRegRef.update({ excluido: true, excluidoEm: new Date(Date.now() - 1000), atualizadoEm: new Date(Date.now() - 1000) }));
 
   // Promoted ADMIN CANNOT modify role tags, delete connected accounts, or write app update config
   await assertFails(aliceAdminDb.doc(`contas_conectadas/${BOB_UID}`).update({ cargo: "ADMIN" }));
@@ -716,56 +777,205 @@ test("Promoted ADMIN can read/edit/delete other accounts' records & movements, b
   );
 });
 
-test("Global /setores/{setorId}: any signed-in user (DEV, ADMIN, USUARIO) can add, edit, and delete sectors", async () => {
+test("Global /setores/{setorId} and /categorias/{categoriaId}: any signed-in user can read; only DEV and ADMIN can add, edit, and delete", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceUserDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const devDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`contas_conectadas/${BOB_UID}`).set({
+      userId: BOB_UID,
+      nome: "Bob Admin",
+      email: "bob@test.com",
+      cargo: "ADMIN",
+      ultimoAcessoEm: new Date(),
+    });
+  });
 
   await assertFails(unauthDb.collection("setores").get());
+  await assertFails(unauthDb.collection("categorias").get());
+
+  // Regular USUARIO cannot create/update/delete sectors or categories
   await assertFails(
-    unauthDb.doc("setores/padrao_cozinha").set({
+    aliceUserDb.doc("setores/padrao_cozinha").set({
       userId: ALICE_UID,
       nome: "Cozinha",
+      categoriasPermitidas: ["cat_insumos"],
       criadoEm: new Date(),
       atualizadoEm: new Date(),
     })
   );
-
-  // Alice creates a shared sector
-  await assertSucceeds(
-    aliceDb.doc("setores/padrao_cozinha").set({
+  await assertFails(
+    aliceUserDb.doc("categorias/cat_caixas").set({
       userId: ALICE_UID,
-      nome: "Cozinha",
+      nome: "Caixas",
+      contaEstoqueCaixas: true,
       criadoEm: new Date(),
       atualizadoEm: new Date(),
     })
   );
-
-  // One-time seed flag creation succeeds for signed-in user
-  await assertSucceeds(
-    aliceDb.doc("configuracoes/setores_seed").set({
+  await assertFails(
+    aliceUserDb.doc("configuracoes/setores_seed").set({
       initialized: true,
       atualizadoEm: new Date(),
     })
   );
 
-  // Bob (regular USUARIO) can list, edit nome, and delete the shared sector
-  await assertSucceeds(bobDb.collection("setores").get());
+  // ADMIN and DEV can create, update, seed, and delete sectors and categories
   await assertSucceeds(
-    bobDb.doc("setores/padrao_cozinha").update({
+    adminDb.doc("setores/padrao_cozinha").set({
+      userId: BOB_UID,
+      nome: "Cozinha",
+      categoriasPermitidas: ["cat_insumos"],
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertSucceeds(
+    devDb.doc("categorias/cat_caixas").set({
+      userId: ADMIN_UID,
+      nome: "Caixas",
+      contaEstoqueCaixas: true,
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertSucceeds(
+    devDb.doc("configuracoes/setores_seed").set({
+      initialized: true,
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.doc("configuracoes/categorias_seed").set({
+      initialized: true,
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Regular USUARIO CAN read/list both collections
+  await assertSucceeds(aliceUserDb.collection("setores").get());
+  await assertSucceeds(aliceUserDb.collection("categorias").get());
+
+  // Regular USUARIO CANNOT edit or delete sectors/categories
+  await assertFails(
+    aliceUserDb.doc("setores/padrao_cozinha").update({
+      nome: "Hacked",
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertFails(aliceUserDb.doc("setores/padrao_cozinha").delete());
+  await assertFails(
+    aliceUserDb.doc("categorias/cat_caixas").update({
+      nome: "Hacked",
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertFails(aliceUserDb.doc("categorias/cat_caixas").delete());
+
+  // ADMIN/DEV can edit categoriasPermitidas and delete
+  await assertSucceeds(
+    devDb.doc("setores/padrao_cozinha").update({
       nome: "Cozinha Industrial",
+      categoriasPermitidas: ["cat_insumos", "cat_outros"],
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.doc("categorias/cat_caixas").update({
+      nome: "Caixas Papelão",
+      contaEstoqueCaixas: true,
       atualizadoEm: new Date(),
     })
   );
   // Cannot alter userId on update
   await assertFails(
-    bobDb.doc("setores/padrao_cozinha").update({
-      userId: BOB_UID,
+    devDb.doc("setores/padrao_cozinha").update({
+      userId: ADMIN_UID,
       nome: "Spoof",
       atualizadoEm: new Date(),
     })
   );
-  await assertSucceeds(bobDb.doc("setores/padrao_cozinha").delete());
+  // ADMIN cannot physically delete setor (DEV only), can soft-delete
+  await assertFails(adminDb.doc("setores/padrao_cozinha").delete());
+  await assertSucceeds(adminDb.doc("setores/padrao_cozinha").update({ excluido: true, atualizadoEm: new Date(Date.now() - 1000) }));
+  await assertSucceeds(devDb.doc("setores/padrao_cozinha").delete());
+  await assertSucceeds(devDb.doc("categorias/cat_caixas").delete());
+});
+
+test("Global /produtos/{produtoId} category configuration: only DEV and ADMIN can assign or modify category", async () => {
+  const aliceUserDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`contas_conectadas/${BOB_UID}`).set({
+      userId: BOB_UID,
+      nome: "Bob Admin",
+      email: "bob@test.com",
+      cargo: "ADMIN",
+      ultimoAcessoEm: new Date(),
+    });
+  });
+
+  // Regular USUARIO cannot create product with category configured
+  await assertFails(
+    aliceUserDb.doc("produtos/sku_2600040_caixa").set({
+      userId: ALICE_UID,
+      sku: "2600040",
+      nomeItem: "Caixa Sardinha 170g",
+      categoriaId: "cat_caixas",
+      categoriaNome: "Caixas",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Regular USUARIO CAN create product without category
+  await assertSucceeds(
+    aliceUserDb.doc("produtos/sku_2600040_caixa").set({
+      userId: ALICE_UID,
+      sku: "2600040",
+      nomeItem: "Caixa Sardinha 170g",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Regular USUARIO cannot attach category on update
+  await assertFails(
+    aliceUserDb.doc("produtos/sku_2600040_caixa").update({
+      categoriaId: "cat_caixas",
+      categoriaNome: "Caixas",
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // ADMIN CAN configure category on update and regular USUARIO can still edit SKU/nome without altering category
+  await assertSucceeds(
+    adminDb.doc("produtos/sku_2600040_caixa").update({
+      categoriaId: "cat_caixas",
+      categoriaNome: "Caixas",
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertSucceeds(
+    aliceUserDb.doc("produtos/sku_2600040_caixa").update({
+      nomeItem: "Caixa Sardinha 170g Atualizada",
+      atualizadoEm: new Date(),
+    })
+  );
+  // Regular USUARIO cannot clear/change existing category
+  await assertFails(
+    aliceUserDb.doc("produtos/sku_2600040_caixa").update({
+      categoriaId: "cat_latas",
+      categoriaNome: "Latas",
+      atualizadoEm: new Date(),
+    })
+  );
 });
 
 test("App update config /configuracoes/atualizacoes: signed-in users can read, only verified admin can write valid slug", async () => {
@@ -876,4 +1086,443 @@ test("Movimentacao accepts and validates extended pallet sheet metadata fields",
       codigoBarras: "9".repeat(97),
     })
   );
+
+  // Stock deduction & return audit metadata must be accepted within limits and reject invalid bounds
+  await assertSucceeds(
+    movRef.update({
+      estoqueBaixadoQtd: 6300,
+      estoqueRuaId: "rua_01",
+      estoqueRetornadoQtd: 0,
+      estoqueRetornoCaixaId: "caixa_ret_01",
+    })
+  );
+  await assertFails(
+    movRef.update({
+      estoqueBaixadoQtd: -5,
+    })
+  );
+  await assertFails(
+    movRef.update({
+      estoqueRetornadoQtd: -1,
+    })
+  );
 });
+
+test("Global /ruas and /ruas/{ruaId}/caixas: authenticated sharing, parent check, validation, and immutability", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Unauthenticated access denied
+  await assertFails(unauthDb.collection("ruas").get());
+  await assertFails(
+    unauthDb.doc("ruas/rua_01").set({
+      userId: ALICE_UID,
+      nome: "Rua 01",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Rejects shadow field and userId spoofing on create
+  await assertFails(
+    aliceDb.doc("ruas/rua_spoof").set({
+      userId: BOB_UID,
+      nome: "Rua Spoof",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertFails(
+    aliceDb.doc("ruas/rua_shadow").set({
+      userId: ALICE_UID,
+      nome: "Rua Shadow",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+      extraField: true,
+    })
+  );
+
+  // Alice creates Rua 01
+  const ruaRefAlice = aliceDb.doc("ruas/rua_01");
+  await assertSucceeds(
+    ruaRefAlice.set({
+      userId: ALICE_UID,
+      nome: "Rua 01",
+      observacao: "Corredor principal",
+      criadoPorNome: "Alice",
+      criadoPorEmail: "alice@test.com",
+      criadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Bob can read, list, and edit Rua 01 nome/observacao, but cannot alter userId or criadoPorEmail
+  await assertSucceeds(bobDb.collection("ruas").get());
+  await assertSucceeds(
+    bobDb.doc("ruas/rua_01").update({
+      nome: "Rua 01 - Lado A",
+      observacao: "Atualizado pelo turno",
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertFails(
+    bobDb.doc("ruas/rua_01").update({
+      userId: BOB_UID,
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertFails(
+    bobDb.doc("ruas/rua_01").update({
+      criadoPorEmail: "bob@test.com",
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Orphan caixa without existing parent rua must fail
+  await assertFails(
+    aliceDb.doc("ruas/rua_inexistente/caixas/caixa_orphan").set({
+      userId: ALICE_UID,
+      ruaId: "rua_inexistente",
+      sku: "2600040",
+      descricao: "Caixa Papelão 170g",
+      lote: "L01",
+      quantidade: 1200,
+      numeroPaletes: 1,
+      lancadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Alice creates CaixaEstoque inside rua_01 (1 pallet)
+  const caixaRefAlice = aliceDb.doc("ruas/rua_01/caixas/caixa_1");
+  await assertSucceeds(
+    caixaRefAlice.set({
+      userId: ALICE_UID,
+      ruaId: "rua_01",
+      sku: "2600040",
+      descricao: "Caixa Papelão 170g",
+      lote: "L01",
+      quantidade: 1200,
+      numeroPaletes: 1,
+      produtoId: "prod_2600040",
+      observacao: "Entrada turno 1",
+      lancadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Reject invalid quantidade <= 0 or mismatched ruaId
+  await assertFails(
+    aliceDb.doc("ruas/rua_01/caixas/caixa_bad_qty").set({
+      userId: ALICE_UID,
+      ruaId: "rua_01",
+      sku: "2600040",
+      descricao: "Caixa Papelão 170g",
+      lote: "",
+      quantidade: 0,
+      numeroPaletes: 1,
+      lancadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertFails(
+    aliceDb.doc("ruas/rua_01/caixas/caixa_bad_rua").set({
+      userId: ALICE_UID,
+      ruaId: "outra_rua",
+      sku: "2600040",
+      descricao: "Caixa Papelão 170g",
+      lote: "",
+      quantidade: 100,
+      numeroPaletes: 1,
+      lancadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Bob can list caixas and deduct partial quantity from Alice's caixa when registering SAIDA
+  await assertSucceeds(bobDb.collection("ruas/rua_01/caixas").get());
+  await assertSucceeds(
+    bobDb.doc("ruas/rua_01/caixas/caixa_1").update({
+      quantidade: 800,
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Cannot mutate ruaId or userId on update
+  await assertFails(
+    bobDb.doc("ruas/rua_01/caixas/caixa_1").update({
+      ruaId: "rua_02",
+      atualizadoEm: new Date(),
+    })
+  );
+  await assertFails(
+    bobDb.doc("ruas/rua_01/caixas/caixa_1").update({
+      userId: BOB_UID,
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Cannot create caixa with status != ATIVO
+  await assertFails(
+    aliceDb.doc("ruas/rua_01/caixas/caixa_bad_status").set({
+      userId: ALICE_UID,
+      ruaId: "rua_01",
+      sku: "2600040",
+      descricao: "Caixa Papelão 170g",
+      lote: "L01",
+      quantidade: 100,
+      numeroPaletes: 1,
+      status: "ESGOTADO",
+      lancadoEm: new Date(),
+      atualizadoEm: new Date(),
+    })
+  );
+
+  // Bob can mark depleted caixa as ESGOTADO with quantidade = 0 (no physical delete)
+  await assertSucceeds(
+    bobDb.doc("ruas/rua_01/caixas/caixa_1").update({
+      quantidade: 0,
+      status: "ESGOTADO",
+      encerradoEm: new Date(Date.now() - 1000),
+      encerradoPorUid: BOB_UID,
+      encerradoPorNome: "Bob",
+      encerradoPorEmail: "bob@test.com",
+      atualizadoEm: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Regular user Bob CANNOT physically delete caixa or rua
+  await assertFails(bobDb.doc("ruas/rua_01/caixas/caixa_1").delete());
+  await assertFails(bobDb.doc("ruas/rua_01").delete());
+
+  // Verified DEV can physically delete if ever needed
+  const devDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(devDb.doc("ruas/rua_01/caixas/caixa_1").delete());
+  await assertSucceeds(devDb.doc("ruas/rua_01").delete());
+});
+
+test("auditoria_servidor is strictly read-only for DEV and denies all client writes", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const bypassDb = context.firestore();
+    await bypassDb.doc("auditoria_servidor/evt_server_1").set({
+      origem: "SERVIDOR_CLOUD_FUNCTION",
+      evento: "ESGOTADO",
+      entidade: "CAIXA",
+      docId: "caixa_1",
+      docPath: "ruas/rua_01/caixas/caixa_1",
+      titulo: "2600040 • Caixa Papelão",
+      resumo: "Palete encerrado como ESGOTADO",
+      criadoEm: new Date(Date.now() - 1000),
+    });
+  });
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const devDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  // Unauthenticated and regular users cannot read or write
+  await assertFails(unauthDb.doc("auditoria_servidor/evt_server_1").get());
+  await assertFails(aliceDb.doc("auditoria_servidor/evt_server_1").get());
+  await assertFails(aliceDb.collection("auditoria_servidor").get());
+  await assertFails(aliceDb.doc("auditoria_servidor/evt_forged").set({ evento: "FORGED" }));
+
+  // DEV can read server audit trail, but even DEV CANNOT create, modify, or delete it from the app
+  await assertSucceeds(devDb.doc("auditoria_servidor/evt_server_1").get());
+  await assertSucceeds(devDb.collection("auditoria_servidor").get());
+  await assertFails(devDb.doc("auditoria_servidor/evt_dev_forged").set({ evento: "FORGED" }));
+  await assertFails(devDb.doc("auditoria_servidor/evt_server_1").update({ resumo: "Tampered" }));
+  await assertFails(devDb.doc("auditoria_servidor/evt_server_1").delete());
+});
+
+test("New account authorization & revocation gate: PENDENTE, RECUSADO retry loop, AUTORIZADO, REVOGADO, and legacy compatibility", async () => {
+  await testEnv.clearFirestore();
+  const NEW_UID = "new_user_001";
+  const LEGACY_UID = "legacy_user_002";
+
+  const newDb = testEnv.authenticatedContext(NEW_UID, {
+    email: "novo@test.com",
+    email_verified: true,
+  }).firestore();
+  const legacyDb = testEnv.authenticatedContext(LEGACY_UID, {
+    email: "antigo@test.com",
+    email_verified: true,
+  }).firestore();
+  const devDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  const pastNow = new Date(Date.now() - 1000);
+
+  // Legacy account without statusAcesso field remains automatically AUTORIZADO
+  await seedAccount(LEGACY_UID, {
+    nome: "Conta Antiga",
+    email: "antigo@test.com",
+    omitStatusAcesso: true,
+  });
+  await assertSucceeds(legacyDb.collection("ruas").get());
+  await assertSucceeds(legacyDb.collection("produtos").get());
+  await assertSucceeds(
+    legacyDb.doc(`users/${LEGACY_UID}/registros_diarios/reg_legacy`).set({
+      userId: LEGACY_UID,
+      dataReferencia: "2026-12-19",
+      turno: "1º Turno",
+      setor: "Cozinha",
+      criadoEm: pastNow,
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // Brand-new non-DEV user cannot self-create as AUTORIZADO or omit statusAcesso
+  await assertFails(
+    newDb.doc(`contas_conectadas/${NEW_UID}`).set({
+      userId: NEW_UID,
+      nome: "Novo Usuário",
+      email: "novo@test.com",
+      cargo: "USUARIO",
+      statusAcesso: "AUTORIZADO",
+      ultimoAcessoEm: pastNow,
+    })
+  );
+  await assertFails(
+    newDb.doc(`contas_conectadas/${NEW_UID}`).set({
+      userId: NEW_UID,
+      nome: "Novo Usuário",
+      email: "novo@test.com",
+      cargo: "USUARIO",
+      ultimoAcessoEm: pastNow,
+    })
+  );
+
+  // Brand-new non-DEV user creates account as PENDENTE
+  const newAccRef = newDb.doc(`contas_conectadas/${NEW_UID}`);
+  await assertSucceeds(
+    newAccRef.set({
+      userId: NEW_UID,
+      nome: "Novo Usuário",
+      email: "novo@test.com",
+      cargo: "USUARIO",
+      statusAcesso: "PENDENTE",
+      solicitadoEm: pastNow,
+      ultimoAcessoEm: pastNow,
+    })
+  );
+
+  // PENDENTE user is blocked from operational collections and legacy paths
+  await assertFails(newDb.collection("ruas").get());
+  await assertFails(newDb.collection("produtos").get());
+  await assertFails(newDb.collection(`users/${NEW_UID}/registros_diarios`).get());
+  await assertFails(newDb.collection(`users/${NEW_UID}/produtos`).get());
+  await assertFails(newDb.collection(`users/${NEW_UID}/setores`).get());
+  await assertFails(
+    newDb.doc("historico_auditoria/aud_pend").set({
+      userId: NEW_UID,
+      entidade: "CONTA",
+      acao: "EDICAO",
+      docId: NEW_UID,
+      docPath: `contas_conectadas/${NEW_UID}`,
+      titulo: "Test",
+      resumo: "Test",
+      criadoEm: pastNow,
+    })
+  );
+
+  // DEV refuses request (PENDENTE -> RECUSADO)
+  await assertSucceeds(
+    devDb.doc(`contas_conectadas/${NEW_UID}`).update({
+      statusAcesso: "RECUSADO",
+      statusAtualizadoEm: pastNow,
+      statusAtualizadoPorEmail: ADMIN_EMAIL,
+    })
+  );
+
+  // RECUSADO user still blocked from operational collections and cannot jump to AUTORIZADO
+  await assertFails(newDb.collection("ruas").get());
+  await assertFails(newAccRef.update({ statusAcesso: "AUTORIZADO" }));
+
+  // RECUSADO user can retry by switching back to PENDENTE
+  await assertSucceeds(
+    newAccRef.update({
+      nome: "Novo Usuário",
+      email: "novo@test.com",
+      statusAcesso: "PENDENTE",
+      solicitadoEm: pastNow,
+      ultimoAcessoEm: pastNow,
+    })
+  );
+
+  // DEV approves (PENDENTE -> AUTORIZADO) and logs CONTA audit event
+  await assertSucceeds(
+    devDb.doc(`contas_conectadas/${NEW_UID}`).update({
+      statusAcesso: "AUTORIZADO",
+      statusAtualizadoEm: pastNow,
+      statusAtualizadoPorEmail: ADMIN_EMAIL,
+    })
+  );
+  await assertSucceeds(
+    devDb.doc("historico_auditoria/aud_aprov").set({
+      userId: ADMIN_UID,
+      entidade: "CONTA",
+      acao: "EDICAO",
+      docId: NEW_UID,
+      docPath: `contas_conectadas/${NEW_UID}`,
+      titulo: "Acesso autorizado",
+      resumo: "novo@test.com aprovado",
+      criadoEm: pastNow,
+    })
+  );
+
+  // Now authorized user can access operational collections normally
+  await assertSucceeds(newDb.collection("ruas").get());
+  await assertSucceeds(newDb.collection("produtos").get());
+  await assertSucceeds(
+    newDb.doc(`users/${NEW_UID}/registros_diarios/reg_ok`).set({
+      userId: NEW_UID,
+      dataReferencia: "2026-12-19",
+      turno: "1º Turno",
+      setor: "Cozinha",
+      criadoEm: pastNow,
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // DEV revokes access (AUTORIZADO -> REVOGADO) without deleting account or records
+  await assertSucceeds(
+    devDb.doc(`contas_conectadas/${NEW_UID}`).update({
+      statusAcesso: "REVOGADO",
+      statusAtualizadoEm: pastNow,
+      statusAtualizadoPorEmail: ADMIN_EMAIL,
+    })
+  );
+
+  // REVOGADO user is immediately blocked from operational collections and CANNOT self-retry
+  await assertFails(newDb.collection("ruas").get());
+  await assertFails(newDb.collection("produtos").get());
+  await assertFails(newDb.doc(`users/${NEW_UID}/registros_diarios/reg_ok`).get());
+  await assertFails(
+    newAccRef.update({
+      statusAcesso: "PENDENTE",
+      solicitadoEm: pastNow,
+      ultimoAcessoEm: pastNow,
+    })
+  );
+  await assertFails(newAccRef.update({ statusAcesso: "AUTORIZADO" }));
+
+  // DEV restores access (REVOGADO -> AUTORIZADO) and historical record is intact
+  await assertSucceeds(
+    devDb.doc(`contas_conectadas/${NEW_UID}`).update({
+      statusAcesso: "AUTORIZADO",
+      statusAtualizadoEm: pastNow,
+      statusAtualizadoPorEmail: ADMIN_EMAIL,
+    })
+  );
+  await assertSucceeds(newDb.doc(`users/${NEW_UID}/registros_diarios/reg_ok`).get());
+});
+

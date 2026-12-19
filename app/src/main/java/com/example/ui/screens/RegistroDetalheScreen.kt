@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.crusoefoods.R
 import com.example.data.export.ReportExporter
+import com.example.data.model.DestinoSaida
 import com.example.data.model.Movimentacao
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
@@ -120,6 +121,8 @@ fun RegistroDetalheScreen(
     val detalheState by detalheFlow.collectAsStateWithLifecycle()
     val catalogoProdutos by viewModel.produtosCatalogo.collectAsStateWithLifecycle()
     val setoresDisponiveis by viewModel.todosSetoresDisponiveis.collectAsStateWithLifecycle()
+    val setoresCadastrados by viewModel.setoresCustomizados.collectAsStateWithLifecycle()
+    val categoriasDisponiveis by viewModel.categoriasDisponiveis.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
     val isScanningPallet by viewModel.isScanningPallet.collectAsStateWithLifecycle()
     val scanError by viewModel.scanError.collectAsStateWithLifecycle()
@@ -131,6 +134,9 @@ fun RegistroDetalheScreen(
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
     val continuousScanQueue by viewModel.continuousScanQueue.collectAsStateWithLifecycle()
+    val ruasResumoState by viewModel.ruasResumoState.collectAsStateWithLifecycle()
+    val estoqueCaixasPorSku by viewModel.estoqueCaixasPorSku.collectAsStateWithLifecycle()
+    val stockSyncMessage by viewModel.stockSyncMessage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -138,6 +144,14 @@ fun RegistroDetalheScreen(
     LaunchedEffect(syncCompletedEvent) {
         if (syncCompletedEvent > 0L) {
             snackbarHostState.showSnackbar("Dados sincronizados com o banco de dados.")
+        }
+    }
+
+    LaunchedEffect(stockSyncMessage) {
+        val msg = stockSyncMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStockSyncMessage()
         }
     }
 
@@ -151,6 +165,9 @@ fun RegistroDetalheScreen(
     var lastContinuousFeedback by remember { mutableStateOf<String?>(null) }
     var historicoMovsLocais by remember { mutableStateOf<List<Movimentacao>>(emptyList()) }
     var movimentacaoParaVisualizar by remember { mutableStateOf<Movimentacao?>(null) }
+    var preferredRuaIdParaBaixa by remember { mutableStateOf<String?>(null) }
+    var formDestinoSaida by remember { mutableStateOf(DestinoSaida.PRODUCAO) }
+    var formObservacao by remember { mutableStateOf("") }
 
     DisposableEffect(registroId) {
         viewModel.setActiveRegistroId(registroId)
@@ -272,20 +289,25 @@ fun RegistroDetalheScreen(
                     }
                 },
                 actions = {
-                    if (detalheState is UiState.Success && (detalheState as UiState.Success).data != null) {
-                        IconButton(
-                            onClick = {
-                                viewModel.clearScanError()
-                                viewModel.clearActionError()
-                                showScannerDialog = true
-                            },
-                            modifier = Modifier.testTag("escanear_folha_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.DocumentScanner,
-                                contentDescription = "Escanear folha de palete",
-                                tint = activeAccent,
-                            )
+                    val registroAtualHeader = (detalheState as? UiState.Success)?.data
+                    if (registroAtualHeader != null) {
+                        val isSetorDespaletizacao =
+                            normalizarTextoBusca(registroAtualHeader.registro.setor) == "despaletizacao"
+                        if (isSetorDespaletizacao) {
+                            IconButton(
+                                onClick = {
+                                    viewModel.clearScanError()
+                                    viewModel.clearActionError()
+                                    showScannerDialog = true
+                                },
+                                modifier = Modifier.testTag("escanear_folha_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DocumentScanner,
+                                    contentDescription = "Escanear folha de palete",
+                                    tint = activeAccent,
+                                )
+                            }
                         }
                         Box {
                             IconButton(
@@ -354,6 +376,9 @@ fun RegistroDetalheScreen(
                     onClick = {
                         viewModel.clearActionError()
                         movimentacaoParaEditar = null
+                        preferredRuaIdParaBaixa = null
+                        formDestinoSaida = DestinoSaida.PRODUCAO
+                        formObservacao = ""
                         showFormSheet = true
                     },
                     icon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null) },
@@ -507,6 +532,9 @@ fun RegistroDetalheScreen(
                                             onSuccess = { showEditarRegistroSheet = false },
                                         )
                                     },
+                                    setoresCadastrados = setoresCadastrados,
+                                    categoriasDisponiveis = categoriasDisponiveis,
+                                    canManageSetores = canManageOtherAccounts,
                                 )
                             }
 
@@ -574,8 +602,13 @@ fun RegistroDetalheScreen(
                             }
 
                             if (movimentacaoParaVisualizar != null) {
+                                val movView = movimentacaoParaVisualizar!!
+                                val ruaNomeView = (ruasResumoState as? UiState.Success)?.data
+                                    ?.firstOrNull { it.rua.id == movView.estoqueRuaId }
+                                    ?.rua?.nome
                                 MovimentacaoDetalheDialog(
-                                    movimentacao = movimentacaoParaVisualizar!!,
+                                    movimentacao = movView,
+                                    ruaNomeDisplay = ruaNomeView,
                                     onDismiss = { movimentacaoParaVisualizar = null },
                                 )
                             }
@@ -603,6 +636,7 @@ fun RegistroDetalheScreen(
                                         ) != null
                                     }
                                 }
+                                val ruasDisponiveis = (ruasResumoState as? UiState.Success)?.data.orEmpty()
                                 MovimentacaoFormSheet(
                                     tipo = selectedTab,
                                     catalogoProdutos = catalogoProdutos,
@@ -610,6 +644,10 @@ fun RegistroDetalheScreen(
                                     movimentacaoParaEditar = movimentacaoParaEditar,
                                     scannedDraft = scannedDraftParaRevisar,
                                     isAlreadySaved = isDraftAlreadySaved,
+                                    estoqueCaixasPorSku = estoqueCaixasPorSku,
+                                    ruasDisponiveis = ruasDisponiveis,
+                                    preferredRuaId = preferredRuaIdParaBaixa,
+                                    onPreferredRuaIdChange = { preferredRuaIdParaBaixa = it },
                                     isSubmitting = isSubmitting,
                                     serverError = actionError,
                                     onDismiss = {
@@ -617,9 +655,19 @@ fun RegistroDetalheScreen(
                                         showFormSheet = false
                                         movimentacaoParaEditar = null
                                         scannedDraftParaRevisar = null
+                                        preferredRuaIdParaBaixa = null
+                                        formDestinoSaida = DestinoSaida.PRODUCAO
+                                        formObservacao = ""
                                     },
                                     onSubmit = { sku, desc, lote, qtd, paletes, produtoId, palletDetails ->
                                         val editing = movimentacaoParaEditar
+                                        val ruaSelecionada = preferredRuaIdParaBaixa
+                                        val destinoSelecionado = formDestinoSaida
+                                        val obsParaSalvar = if (selectedTab == TipoMovimentacao.RETORNO && ruaSelecionada.isNullOrBlank()) {
+                                            formObservacao
+                                        } else {
+                                            ""
+                                        }
                                         if (editing == null) {
                                             val isScannedReview = scannedDraftParaRevisar != null
                                             viewModel.adicionarMovimentacao(
@@ -639,9 +687,15 @@ fun RegistroDetalheScreen(
                                                 } else {
                                                     null
                                                 },
+                                                preferredRuaId = ruaSelecionada,
+                                                destinoSaida = destinoSelecionado,
+                                                observacao = obsParaSalvar,
                                                 onSuccess = {
                                                     showFormSheet = false
                                                     scannedDraftParaRevisar = null
+                                                    preferredRuaIdParaBaixa = null
+                                                    formDestinoSaida = DestinoSaida.PRODUCAO
+                                                    formObservacao = ""
                                                 },
                                             )
                                         } else {
@@ -656,12 +710,27 @@ fun RegistroDetalheScreen(
                                                 produtoId = produtoId,
                                                 palletDetails = palletDetails,
                                                 ownerUserId = activeOwnerUid,
-                                                onSuccess = { movimentacaoParaEditar = null },
-                                            )
-                                        }
-                                    },
-                                )
-                            }
+                                                preferredRuaId = ruaSelecionada,
+                                                destinoSaida = destinoSelecionado,
+                                                observacao = obsParaSalvar,
+                                                 onSuccess = {
+                                                     movimentacaoParaEditar = null
+                                                     preferredRuaIdParaBaixa = null
+                                                     formDestinoSaida = DestinoSaida.PRODUCAO
+                                                     formObservacao = ""
+                                                 },
+                                             )
+                                         }
+                                     },
+                                     setorDoRegistro = data.registro.setor,
+                                     setoresCadastrados = setoresCadastrados,
+                                     categoriasDisponiveis = categoriasDisponiveis,
+                                     destinoSaida = formDestinoSaida,
+                                     onDestinoSaidaChange = { formDestinoSaida = it },
+                                     observacao = formObservacao,
+                                     onObservacaoChange = { formObservacao = it },
+                                 )
+                             }
 
                             // Compact minimalist header: Data, Turno, Setor (+ Conta for Admin)
                             MinimalRegistroHeader(
@@ -836,6 +905,9 @@ fun RegistroDetalheScreen(
                                             },
                                             onEditMovimentacao = { mov ->
                                                 viewModel.clearActionError()
+                                                preferredRuaIdParaBaixa = mov.estoqueRuaId.ifBlank { null }
+                                                formDestinoSaida = mov.resolvedDestinoSaida()
+                                                formObservacao = mov.observacao
                                                 movimentacaoParaEditar = mov
                                             },
                                             onDeleteMovimentacao = { mov ->
@@ -974,6 +1046,7 @@ fun RegistroDetalheScreen(
                 .map { it.loteDisplay }
                 .distinct()
         }
+        val ruasDisponiveisReview = (ruasResumoState as? UiState.Success)?.data.orEmpty()
         ContinuousScanReviewDialog(
             items = continuousScanQueue,
             catalogoProdutos = catalogoProdutos,
@@ -1027,6 +1100,34 @@ fun RegistroDetalheScreen(
                 )
             },
             useWindowDialog = false,
+            setorDoRegistro = successData.registro.setor,
+            setoresCadastrados = setoresCadastrados,
+            categoriasDisponiveis = categoriasDisponiveis,
+            ruasDisponiveis = ruasDisponiveisReview,
+            estoqueCaixasPorSku = estoqueCaixasPorSku,
+            onUpdateRetornoRua = { localId, ruaId ->
+                viewModel.atualizarRetornoRuaItemContinuo(localId, ruaId)
+            },
+            onUpdateDestinoSaida = { localId, destino ->
+                viewModel.atualizarDestinoSaidaItemContinuo(localId, destino)
+            },
+            onUpdateObservacao = { localId, obs ->
+                continuousScanQueue.firstOrNull { it.localId == localId }?.let { item ->
+                    viewModel.atualizarItemEscaneamentoContinuo(
+                        localId = item.localId,
+                        sku = item.sku,
+                        descricao = item.descricao,
+                        lote = item.lote,
+                        quantidade = item.quantidade,
+                        numeroPaletes = item.numeroPaletes,
+                        produtoId = item.produtoId,
+                        palletDetails = item.palletDetails,
+                        retornoRuaId = item.retornoRuaId,
+                        destinoSaida = item.destinoSaida,
+                        observacao = obs,
+                    )
+                }
+            },
         )
     }
     }

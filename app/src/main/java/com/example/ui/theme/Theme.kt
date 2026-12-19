@@ -19,6 +19,7 @@ data class TurnoLogSemanticColors(
     val retornoAccent: Color,
     val retornoContainer: Color,
     val onRetornoContainer: Color,
+    val floatingPillBackground: Color,
 )
 
 private val LightSemanticColors = TurnoLogSemanticColors(
@@ -28,6 +29,7 @@ private val LightSemanticColors = TurnoLogSemanticColors(
     retornoAccent = RetornoAccentLight,
     retornoContainer = RetornoContainerLight,
     onRetornoContainer = OnRetornoContainerLight,
+    floatingPillBackground = FloatingPillLight,
 )
 
 private val DarkSemanticColors = TurnoLogSemanticColors(
@@ -37,6 +39,7 @@ private val DarkSemanticColors = TurnoLogSemanticColors(
     retornoAccent = RetornoAccentDark,
     retornoContainer = RetornoContainerDark,
     onRetornoContainer = OnRetornoContainerDark,
+    floatingPillBackground = FloatingPillDark,
 )
 
 val LocalSemanticColors = staticCompositionLocalOf { LightSemanticColors }
@@ -61,6 +64,7 @@ private val DarkColorScheme = darkColorScheme(
     surfaceVariant = Graphite850,
     onSurfaceVariant = Graphite400,
     outline = Graphite800,
+    outlineVariant = Graphite800,
     error = MinimalErrorDark,
     errorContainer = MinimalErrorContainerDark,
 )
@@ -85,6 +89,7 @@ private val LightColorScheme = lightColorScheme(
     surfaceVariant = Slate100,
     onSurfaceVariant = Slate600,
     outline = Slate200,
+    outlineVariant = Slate200,
     error = MinimalErrorLight,
     errorContainer = MinimalErrorContainerLight,
 )

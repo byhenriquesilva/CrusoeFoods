@@ -16,6 +16,16 @@ enum class TipoMovimentacao(val code: String, val tabLabel: String) {
     }
 }
 
+enum class DestinoSaida(val code: String, val label: String) {
+    PRODUCAO("PRODUCAO", "Produção"),
+    CD("CD", "CD");
+
+    companion object {
+        fun fromCode(code: String): DestinoSaida =
+            entries.firstOrNull { it.code.equals(code.trim(), ignoreCase = true) } ?: PRODUCAO
+    }
+}
+
 data class PalletDetails(
     val materiaPrima: String = "",
     val numeroPrensa: String = "",
@@ -69,6 +79,17 @@ data class Movimentacao(
     val paleteMp: String = "",
     val sscc: String = "",
     val codigoBarras: String = "",
+    val estoqueBaixadoQtd: Long = 0L,
+    val estoqueRuaId: String = "",
+    val estoqueRetornadoQtd: Long = 0L,
+    val estoqueRetornoCaixaId: String = "",
+    val destinoSaida: String = "",
+    val observacao: String = "",
+    val excluido: Boolean = false,
+    val excluidoEm: Timestamp? = null,
+    val excluidoPorUid: String = "",
+    val excluidoPorNome: String = "",
+    val excluidoPorEmail: String = "",
     @ServerTimestamp val lancadoEm: Timestamp? = null,
 ) {
     val palletDetails: PalletDetails
@@ -85,6 +106,8 @@ data class Movimentacao(
 
     val hasPalletDetails: Boolean
         get() = !palletDetails.isEmpty
+
+    fun resolvedDestinoSaida(): DestinoSaida = DestinoSaida.fromCode(destinoSaida)
 }
 
 data class LoteNoSku(

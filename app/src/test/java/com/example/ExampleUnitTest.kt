@@ -1,6 +1,8 @@
 package com.example
 
+import com.example.data.model.CaixaEstoque
 import com.example.data.model.CargoPermissao
+import com.example.data.model.CategoriaItem
 import com.example.data.model.ContaConectada
 import com.example.data.model.FiltroExistencia
 import com.example.data.model.FiltroRegistros
@@ -10,7 +12,10 @@ import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
+import com.example.data.model.RuaEstoque
+import com.example.data.model.SetorCadastrado
 import com.example.data.model.TipoMovimentacao
+import com.example.data.model.agruparCaixasPorSku
 import com.example.data.model.agruparMovimentacoesPorSkuELote
 import com.example.data.model.agruparPorAno
 import com.example.data.model.agruparPorDia
@@ -22,26 +27,35 @@ import com.example.data.model.buildPalletUniqueDocumentId
 import com.example.data.model.buildProdutoBaseDocumentId
 import com.example.data.model.buildRegistroBaseDocumentId
 import com.example.data.model.buildSetorBaseDocumentId
+import com.example.data.model.calcularEstoqueCaixasPorSku
 import com.example.data.model.calcularIsoWeek
+import com.example.data.model.calcularPlanoBaixaEstoqueCaixas
 import com.example.data.model.construirResumoContasConectadas
+import com.example.data.model.construirRuaEstoqueResumo
 import com.example.data.model.correspondeBuscaTexto
 import com.example.data.model.deslocarDataPorPeriodo
 import com.example.data.model.encontrarMovimentacaoDuplicadaParaLancamento
 import com.example.data.model.encontrarMovimentacaoDuplicadaPorChavePalete
 import com.example.data.model.encontrarPaleteConhecidoPorSscc
+import com.example.data.model.filtrarCaixasSkuPorBusca
 import com.example.data.model.filtrarRegistrosComResumo
+import com.example.data.model.filtrarRuasEstoque
 import com.example.data.model.filtrarSugestoesProdutos
+import com.example.data.model.isItemCategoriaCaixa
 import com.example.data.model.isReadableMovimentacaoDocumentId
 import com.example.data.model.isReadableProdutoDocumentId
 import com.example.data.model.isReadableRegistroDocumentId
 import com.example.data.model.isReadableSetorDocumentId
 import com.example.data.model.isValidIsoDate
+import com.example.data.model.mesclarCategoriasDisponiveis
 import com.example.data.model.normalizarTextoBusca
 import com.example.data.model.normalizeSscc
 import com.example.data.model.parseIsoDateParts
 import com.example.data.model.resolveNextUniqueDocId
+import com.example.data.model.resolverCategoriasPermitidasDoSetor
 import com.example.data.model.sanitizeDocIdSlug
 import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.validarProdutoNoSetor
 import com.example.data.scanner.ContinuousScanItem
 import com.example.data.scanner.ScanQueueStatus
 import com.example.data.scanner.ScannedPalletData
@@ -1362,6 +1376,239 @@ class ExampleUnitTest {
         assertEquals("LI611302", merged.palletDetails.materiaPrima)
         assertEquals("", merged.palletDetails.numeroOrdem)
     }
+
+    @Test
+    fun estoqueCaixas_agrupaPorSkuCalculaTotaisEPlanoDeBaixaFifoERuaPreferida() {
+        val ruaA = RuaEstoque(id = "rua_a", nome = "Rua A")
+        val ruaB = RuaEstoque(id = "rua_b", nome = "Rua B")
+
+        val cxA1 = CaixaEstoque(
+            id = "c1",
+            ruaId = "rua_a",
+            sku = "2600040",
+            descricao = "Caixa 170g",
+            lote = "L01",
+            quantidade = 500L,
+            numeroPaletes = 1L,
+            lancadoEm = Timestamp(1000L, 0),
+        )
+        val cxA2 = CaixaEstoque(
+            id = "c2",
+            ruaId = "rua_a",
+            sku = "2600040",
+            descricao = "Caixa 170g",
+            lote = "L02",
+            quantidade = 300L,
+            numeroPaletes = 1L,
+            lancadoEm = Timestamp(2000L, 0),
+        )
+        val cxB1 = CaixaEstoque(
+            id = "c3",
+            ruaId = "rua_b",
+            sku = "2600040",
+            descricao = "Caixa 170g",
+            lote = "L03",
+            quantidade = 400L,
+            numeroPaletes = 1L,
+            lancadoEm = Timestamp(1500L, 0),
+        )
+        val cxB2 = CaixaEstoque(
+            id = "c4",
+            ruaId = "rua_b",
+            sku = "9999999",
+            descricao = "Caixa Especial",
+            quantidade = 250L,
+            numeroPaletes = 1L,
+            lancadoEm = Timestamp(1800L, 0),
+        )
+
+        val resumoA = construirRuaEstoqueResumo(ruaA, listOf(cxA1, cxA2))
+        val resumoB = construirRuaEstoqueResumo(ruaB, listOf(cxB1, cxB2))
+
+        assertEquals(800L, resumoA.totalQuantidade)
+        assertEquals(2L, resumoA.totalPaletes)
+        assertEquals(1, resumoA.totalSkusDistintos)
+
+        val estoquePorSku = calcularEstoqueCaixasPorSku(listOf(resumoA, resumoB))
+        assertEquals(1200L, estoquePorSku["2600040"])
+        assertEquals(250L, estoquePorSku["9999999"])
+
+        assertEquals(listOf("rua_b"), filtrarRuasEstoque(listOf(resumoA, resumoB), "9999999").map { it.rua.id })
+        assertEquals(1, filtrarCaixasSkuPorBusca(resumoB.skusAgrupados, "L03").size)
+
+        // Baixa FIFO automática (c1 @1000 = 500, c3 @1500 = 200 -> total 700)
+        val planoFifo = calcularPlanoBaixaEstoqueCaixas(
+            ruas = listOf(resumoA, resumoB),
+            sku = "2600040",
+            quantidadeSolicitada = 700L,
+        )
+        assertEquals(700L, planoFifo.totalAbatido)
+        assertEquals("rua_a", planoFifo.primaryRuaId)
+        assertEquals(2, planoFifo.operacoes.size)
+        assertEquals("c1", planoFifo.operacoes[0].caixa.id)
+        assertTrue(planoFifo.operacoes[0].removerDocumento)
+        assertEquals("c3", planoFifo.operacoes[1].caixa.id)
+        assertEquals(200L, planoFifo.operacoes[1].quantidadeAbatida)
+        assertEquals(200L, planoFifo.operacoes[1].novaQuantidade)
+        assertEquals(false, planoFifo.operacoes[1].removerDocumento)
+
+        // Baixa priorizando Rua B primeiro (c3 = 400), depois restante em Rua A (c1 = 150)
+        val planoPreferido = calcularPlanoBaixaEstoqueCaixas(
+            ruas = listOf(resumoA, resumoB),
+            sku = "2600040",
+            quantidadeSolicitada = 550L,
+            preferredRuaId = "rua_b",
+        )
+        assertEquals(550L, planoPreferido.totalAbatido)
+        assertEquals("rua_b", planoPreferido.primaryRuaId)
+        assertEquals(listOf("Rua B", "Rua A"), planoPreferido.ruasAfetadas)
+        assertEquals("c3", planoPreferido.operacoes[0].caixa.id)
+        assertTrue(planoPreferido.operacoes[0].removerDocumento)
+        assertEquals("c1", planoPreferido.operacoes[1].caixa.id)
+        assertEquals(150L, planoPreferido.operacoes[1].quantidadeAbatida)
+        assertEquals(350L, planoPreferido.operacoes[1].novaQuantidade)
+    }
+
+    @Test
+    fun categoriasMesclagem_e_regrasPorSetorECaixaFuncionamCorretamente() {
+        val customCats = listOf(
+            CategoriaItem(id = "cat_custom", nome = "Filme Stretch", contaEstoqueCaixas = false),
+        )
+        // Sem seed concluído, mescla categorias padrão com personalizadas
+        val merged = mesclarCategoriasDisponiveis(customCats, seedConcluido = false)
+        assertTrue(merged.any { it.id == TurnoLogDefaults.CAT_CAIXAS_ID && it.contaEstoqueCaixas })
+        assertTrue(merged.any { it.id == "cat_custom" })
+
+        // Com seed concluído, respeita exatamente a lista do Firestore (permitindo exclusão de padrão)
+        val seeded = mesclarCategoriasDisponiveis(customCats, seedConcluido = true)
+        assertEquals(listOf("cat_custom"), seeded.map { it.id })
+
+        val catalogo = listOf(
+            ProdutoCatalogo(
+                id = "p_lata",
+                sku = "1001",
+                nomeItem = "Lata 170g",
+                categoriaId = TurnoLogDefaults.CAT_LATAS_ID,
+                categoriaNome = "Latas",
+            ),
+            ProdutoCatalogo(
+                id = "p_tampa",
+                sku = "1002",
+                nomeItem = "Tampa 170g",
+                categoriaId = TurnoLogDefaults.CAT_TAMPAS_ID,
+                categoriaNome = "Tampas",
+            ),
+            ProdutoCatalogo(
+                id = "p_caixa",
+                sku = "2001",
+                nomeItem = "Caixa Sardinha 170g",
+                categoriaId = TurnoLogDefaults.CAT_CAIXAS_ID,
+                categoriaNome = "Caixas",
+            ),
+            ProdutoCatalogo(
+                id = "p_rotulo",
+                sku = "3001",
+                nomeItem = "Rótulo Tomate",
+                categoriaId = TurnoLogDefaults.CAT_ROTULOS_ID,
+                categoriaNome = "Rótulos",
+            ),
+            ProdutoCatalogo(
+                id = "p_outros",
+                sku = "4001",
+                nomeItem = "Separador Papelão",
+                categoriaId = TurnoLogDefaults.CAT_OUTROS_ID,
+                categoriaNome = "Outros",
+            ),
+            ProdutoCatalogo(
+                id = "p_insumo",
+                sku = "5001",
+                nomeItem = "Óleo de Soja",
+                categoriaId = TurnoLogDefaults.CAT_INSUMOS_ID,
+                categoriaNome = "Insumos",
+            ),
+            ProdutoCatalogo(
+                id = "p_sem_cat",
+                sku = "6001",
+                nomeItem = "Caixa Legada",
+                categoriaId = "",
+                categoriaNome = "",
+            ),
+        )
+
+        val setoresCustom = listOf(
+            SetorCadastrado(
+                id = "setor_prensa",
+                nome = "Prensa Sul",
+                categoriasPermitidas = listOf(TurnoLogDefaults.CAT_LATAS_ID, TurnoLogDefaults.CAT_TAMPAS_ID),
+            ),
+            SetorCadastrado(
+                id = "setor_livre",
+                nome = "Expedição Geral",
+                categoriasPermitidas = emptyList(),
+            ),
+        )
+
+        // Despaletização: somente Latas e Tampas
+        assertEquals(
+            listOf(TurnoLogDefaults.CAT_LATAS_ID, TurnoLogDefaults.CAT_TAMPAS_ID),
+            resolverCategoriasPermitidasDoSetor("Despaletização", setoresCustom),
+        )
+        assertEquals(null, validarProdutoNoSetor("Despaletização", "1001", "p_lata", setoresCustom, catalogo, merged))
+        assertEquals(null, validarProdutoNoSetor("Despaletização", "1002", "p_tampa", setoresCustom, catalogo, merged))
+        assertTrue(validarProdutoNoSetor("Despaletização", "2001", "p_caixa", setoresCustom, catalogo, merged) != null)
+        assertTrue(validarProdutoNoSetor("Despaletização", "3001", "p_rotulo", setoresCustom, catalogo, merged) != null)
+        assertTrue(validarProdutoNoSetor("Despaletização", "5001", "p_insumo", setoresCustom, catalogo, merged) != null)
+
+        // Encaixotamento: somente Caixas, Rótulos e Outros
+        assertEquals(null, validarProdutoNoSetor("Encaixotamento", "2001", "p_caixa", setoresCustom, catalogo, merged))
+        assertEquals(null, validarProdutoNoSetor("Encaixotamento", "3001", "p_rotulo", setoresCustom, catalogo, merged))
+        assertEquals(null, validarProdutoNoSetor("Encaixotamento", "4001", "p_outros", setoresCustom, catalogo, merged))
+        assertTrue(validarProdutoNoSetor("Encaixotamento", "1001", "p_lata", setoresCustom, catalogo, merged) != null)
+        assertTrue(validarProdutoNoSetor("Encaixotamento", "1002", "p_tampa", setoresCustom, catalogo, merged) != null)
+        assertTrue(validarProdutoNoSetor("Encaixotamento", "5001", "p_insumo", setoresCustom, catalogo, merged) != null)
+
+        // Cozinha: somente Insumos
+        assertEquals(null, validarProdutoNoSetor("Cozinha", "5001", "p_insumo", setoresCustom, catalogo, merged))
+        assertTrue(validarProdutoNoSetor("Cozinha", "2001", "p_caixa", setoresCustom, catalogo, merged) != null)
+        assertTrue(validarProdutoNoSetor("Cozinha", "1001", "p_lata", setoresCustom, catalogo, merged) != null)
+
+        // Setores customizados configuráveis (vazio = aceita tudo)
+        assertEquals(null, validarProdutoNoSetor("Prensa Sul", "1001", "p_lata", setoresCustom, catalogo, merged))
+        assertTrue(validarProdutoNoSetor("Prensa Sul", "2001", "p_caixa", setoresCustom, catalogo, merged) != null)
+        assertEquals(null, validarProdutoNoSetor("Expedição Geral", "2001", "p_caixa", setoresCustom, catalogo, merged))
+        assertEquals(null, validarProdutoNoSetor("Expedição Geral", "5001", "p_insumo", setoresCustom, catalogo, merged))
+
+        // Identificação de caixa para sincronização com estoque de Caixas
+        assertTrue(
+            isItemCategoriaCaixa(
+                sku = "2001",
+                produtoId = "p_caixa",
+                catalogoProdutos = catalogo,
+                categorias = merged,
+                estoqueCaixasPorSku = emptyMap(),
+            ),
+        )
+        assertEquals(
+            false,
+            isItemCategoriaCaixa(
+                sku = "1001",
+                produtoId = "p_lata",
+                catalogoProdutos = catalogo,
+                categorias = merged,
+                estoqueCaixasPorSku = mapOf("1001" to 50L),
+            ),
+        )
+        assertTrue(
+            isItemCategoriaCaixa(
+                sku = "6001",
+                produtoId = "p_sem_cat",
+                catalogoProdutos = catalogo,
+                categorias = merged,
+                estoqueCaixasPorSku = mapOf("6001" to 100L),
+            ),
+        )
+    }
 }
+
 
 

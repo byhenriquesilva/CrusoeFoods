@@ -71,6 +71,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.crusoefoods.R
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
+import com.example.data.model.formatarNomesCategoriasPermitidas
+import com.example.data.model.resolverCategoriasPermitidasDoSetor
 import com.example.ui.components.OfflineSyncBanner
 import com.example.ui.components.formatIsoDateToBr
 import com.example.ui.components.isoDateToUtcMillis
@@ -87,6 +89,9 @@ fun CriarRegistroScreen(
     onRegistroCriado: (String) -> Unit,
 ) {
     val setoresDisponiveis by viewModel.todosSetoresDisponiveis.collectAsStateWithLifecycle()
+    val setoresCadastrados by viewModel.setoresCustomizados.collectAsStateWithLifecycle()
+    val categoriasDisponiveis by viewModel.categoriasDisponiveis.collectAsStateWithLifecycle()
+    val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
@@ -99,15 +104,19 @@ fun CriarRegistroScreen(
     var usarOutroSetor by remember { mutableStateOf(false) }
     var outroSetorTexto by remember { mutableStateOf("") }
     var salvarNovoSetor by remember { mutableStateOf(true) }
+    var categoriasNovoSetor by remember { mutableStateOf<List<String>>(emptyList()) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(setoresDisponiveis) {
-        if (setoresDisponiveis.isEmpty()) {
+    LaunchedEffect(setoresDisponiveis, canManageOtherAccounts) {
+        if (setoresDisponiveis.isEmpty() && canManageOtherAccounts) {
             setorSelecionado = ""
             usarOutroSetor = true
         } else if (setorSelecionado.isBlank() || setorSelecionado !in setoresDisponiveis) {
-            setorSelecionado = setoresDisponiveis.first()
+            setorSelecionado = setoresDisponiveis.firstOrNull().orEmpty()
+            if (!canManageOtherAccounts) {
+                usarOutroSetor = false
+            }
         }
     }
 
@@ -436,35 +445,52 @@ fun CriarRegistroScreen(
                             )
                         }
 
-                        FilterChip(
-                            selected = usarOutroSetor,
-                            onClick = {
-                                usarOutroSetor = true
-                                validationError = null
-                            },
-                            label = {
-                                Text(
-                                    text = "Outro setor",
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            modifier = Modifier.testTag("setor_chip_outro"),
+                        if (canManageOtherAccounts) {
+                            FilterChip(
+                                selected = usarOutroSetor,
+                                onClick = {
+                                    usarOutroSetor = true
+                                    validationError = null
+                                },
+                                label = {
+                                    Text(
+                                        text = "Outro setor",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                                modifier = Modifier.testTag("setor_chip_outro"),
+                            )
+                        }
+                    }
+
+                    if (!usarOutroSetor && setorSelecionado.isNotBlank()) {
+                        val permitidasResumo = remember(setorSelecionado, setoresCadastrados, categoriasDisponiveis) {
+                            formatarNomesCategoriasPermitidas(
+                                resolverCategoriasPermitidasDoSetor(setorSelecionado, setoresCadastrados),
+                                categoriasDisponiveis,
+                            )
+                        }
+                        Text(
+                            text = "Aceita no registro: $permitidasResumo",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("setor_categorias_info"),
                         )
                     }
 
-                    if (usarOutroSetor) {
+                    if (usarOutroSetor && canManageOtherAccounts) {
                         val maxSetorLen = if (salvarNovoSetor) {
                             TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH
                         } else {
@@ -488,6 +514,7 @@ fun CriarRegistroScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clickable {
                                     salvarNovoSetor = !salvarNovoSetor
                                     if (salvarNovoSetor && outroSetorTexto.length > TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH) {
@@ -509,6 +536,35 @@ fun CriarRegistroScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+
+                        if (salvarNovoSetor && categoriasDisponiveis.isNotEmpty()) {
+                            Text(
+                                text = "Categorias permitidas neste setor (vazio = todas)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                categoriasDisponiveis.forEach { cat ->
+                                    val selected = cat.id in categoriasNovoSetor
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            categoriasNovoSetor = if (selected) {
+                                                categoriasNovoSetor - cat.id
+                                            } else {
+                                                categoriasNovoSetor + cat.id
+                                            }
+                                        },
+                                        label = { Text(cat.nome) },
+                                        modifier = Modifier.testTag("novo_setor_categoria_${cat.id}"),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -533,8 +589,10 @@ fun CriarRegistroScreen(
 
                 Button(
                     onClick = {
-                        val finalSetor = if (usarOutroSetor) outroSetorTexto.trim() else setorSelecionado
-                        val maxSetorLen = if (usarOutroSetor && salvarNovoSetor) {
+                        val usingCustom = usarOutroSetor && canManageOtherAccounts
+                        val finalSetor = if (usingCustom) outroSetorTexto.trim() else setorSelecionado
+                        val savingCustom = usingCustom && salvarNovoSetor
+                        val maxSetorLen = if (savingCustom) {
                             TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH
                         } else {
                             TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH
@@ -548,7 +606,8 @@ fun CriarRegistroScreen(
                                 dataReferencia = dataReferencia,
                                 turno = turnoSelecionado,
                                 setor = finalSetor,
-                                salvarSetorSeNovo = usarOutroSetor && salvarNovoSetor,
+                                salvarSetorSeNovo = savingCustom,
+                                categoriasPermitidasNovoSetor = if (savingCustom) categoriasNovoSetor else emptyList(),
                                 onCreated = onRegistroCriado,
                             )
                         }

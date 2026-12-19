@@ -68,12 +68,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CategoriaItem
 import com.example.data.model.FiltroExistencia
 import com.example.data.model.FiltroRegistros
 import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.RegistroDiarioResumo
+import com.example.data.model.SetorCadastrado
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
+import com.example.data.model.formatarNomesCategoriasPermitidas
+import com.example.data.model.resolverCategoriasPermitidasDoSetor
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalSemanticColors
 
@@ -442,6 +446,9 @@ fun EditarRegistroBottomSheet(
     serverError: String?,
     onDismiss: () -> Unit,
     onSubmit: (dataIso: String, turno: String, setor: String, salvarSeNovo: Boolean) -> Unit,
+    setoresCadastrados: List<SetorCadastrado> = emptyList(),
+    categoriasDisponiveis: List<CategoriaItem> = TurnoLogDefaults.categoriasPadrao,
+    canManageSetores: Boolean = false,
 ) {
     val registro = resumo.registro
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -453,10 +460,10 @@ fun EditarRegistroBottomSheet(
     var setorSelecionado by remember(registro.id) {
         mutableStateOf(
             setoresDisponiveis.firstOrNull { it.equals(registro.setor, ignoreCase = true) }
-                ?: setoresDisponiveis.firstOrNull().orEmpty()
+                ?: if (!canManageSetores && registro.setor.isNotBlank()) registro.setor else setoresDisponiveis.firstOrNull().orEmpty()
         )
     }
-    var usarOutroSetor by remember(registro.id) { mutableStateOf(!preDefined) }
+    var usarOutroSetor by remember(registro.id, canManageSetores) { mutableStateOf(canManageSetores && !preDefined) }
     var outroSetorTexto by remember(registro.id) { mutableStateOf(if (!preDefined) registro.setor else "") }
     var showDatePicker by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -566,7 +573,7 @@ fun EditarRegistroBottomSheet(
             ) {
                 setoresDisponiveis.forEach { setor ->
                     FilterChip(
-                        selected = !usarOutroSetor && setorSelecionado == setor,
+                        selected = !usarOutroSetor && setorSelecionado.equals(setor, ignoreCase = true),
                         onClick = {
                             usarOutroSetor = false
                             setorSelecionado = setor
@@ -575,17 +582,43 @@ fun EditarRegistroBottomSheet(
                         label = { Text(setor) },
                     )
                 }
-                FilterChip(
-                    selected = usarOutroSetor,
-                    onClick = {
-                        usarOutroSetor = true
-                        localError = null
-                    },
-                    label = { Text("Outro") },
+                if (!preDefined && !canManageSetores && registro.setor.isNotBlank()) {
+                    FilterChip(
+                        selected = setorSelecionado.equals(registro.setor, ignoreCase = true),
+                        onClick = {
+                            setorSelecionado = registro.setor
+                            localError = null
+                        },
+                        label = { Text(registro.setor) },
+                    )
+                }
+                if (canManageSetores) {
+                    FilterChip(
+                        selected = usarOutroSetor,
+                        onClick = {
+                            usarOutroSetor = true
+                            localError = null
+                        },
+                        label = { Text("Outro") },
+                    )
+                }
+            }
+
+            if (!usarOutroSetor && setorSelecionado.isNotBlank()) {
+                val permitidasResumo = remember(setorSelecionado, setoresCadastrados, categoriasDisponiveis) {
+                    formatarNomesCategoriasPermitidas(
+                        resolverCategoriasPermitidasDoSetor(setorSelecionado, setoresCadastrados),
+                        categoriasDisponiveis,
+                    )
+                }
+                Text(
+                    text = "Aceita no registro: $permitidasResumo",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
-            if (usarOutroSetor) {
+            if (usarOutroSetor && canManageSetores) {
                 OutlinedTextField(
                     value = outroSetorTexto,
                     onValueChange = {
@@ -612,8 +645,9 @@ fun EditarRegistroBottomSheet(
 
             Button(
                 onClick = {
-                    val finalSetor = if (usarOutroSetor) outroSetorTexto.trim() else setorSelecionado
-                    val maxLen = if (usarOutroSetor) {
+                    val usingCustom = usarOutroSetor && canManageSetores
+                    val finalSetor = if (usingCustom) outroSetorTexto.trim() else setorSelecionado
+                    val maxLen = if (usingCustom) {
                         TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH
                     } else {
                         TurnoLogLimits.MAX_REGISTRO_SETOR_LENGTH
@@ -623,7 +657,7 @@ fun EditarRegistroBottomSheet(
                             localError = "Informe um setor válido."
                         finalSetor.length > maxLen ->
                             localError = "O nome do setor deve ter no máximo $maxLen caracteres."
-                        else -> onSubmit(dataReferencia, turnoSelecionado, finalSetor, usarOutroSetor)
+                        else -> onSubmit(dataReferencia, turnoSelecionado, finalSetor, usingCustom)
                     }
                 },
                 enabled = !isSubmitting,

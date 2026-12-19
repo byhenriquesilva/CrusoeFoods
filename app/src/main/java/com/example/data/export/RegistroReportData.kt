@@ -24,12 +24,6 @@ enum class ExportFormat(
         extension = "xlsx",
         mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ),
-    WORD(
-        label = "Documento Word (.docx)",
-        description = "Relatório completo com totais por SKU e lote e tabelas detalhadas.",
-        extension = "docx",
-        mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ),
 }
 
 data class ExportedReportFile(
@@ -404,4 +398,232 @@ internal fun escapeXml(raw: String): String {
         }
     }
     return sb.toString()
+}
+
+data class EstoqueMovimentacaoResumoUsuario(
+    val userId: String,
+    val usuarioNome: String,
+    val usuarioEmail: String,
+    val entradasQtd: Long,
+    val entradasPaletes: Long,
+    val saidasProducaoQtd: Long,
+    val saidasProducaoPaletes: Long,
+    val saidasCdQtd: Long,
+    val saidasCdPaletes: Long,
+    val retornosQtd: Long,
+    val retornosPaletes: Long,
+    val transferenciasCount: Int,
+    val ajustesCount: Int,
+    val exclusoesCount: Int,
+) {
+    val usuarioDisplay: String
+        get() = usuarioNome.trim().ifBlank { usuarioEmail.trim() }.ifBlank { "Usuário" }
+    val totalSaidasQtd: Long get() = saidasProducaoQtd + saidasCdQtd
+    val totalSaidasPaletes: Long get() = saidasProducaoPaletes + saidasCdPaletes
+}
+
+data class EstoqueSkuConsolidadoRow(
+    val skuKey: String,
+    val skuDisplay: String,
+    val descricao: String,
+    val ruasResumo: String,
+    val quantidadeAtual: Long,
+    val paletesAtuais: Long,
+    val entradasPeriodoQtd: Long,
+    val saidasProducaoPeriodoQtd: Long,
+    val saidasCdPeriodoQtd: Long,
+    val retornosPeriodoQtd: Long,
+)
+
+data class EstoqueCaixasReportMetrics(
+    val ruasResumo: List<com.example.data.model.RuaEstoqueResumo>,
+    val movimentacoesFiltradas: List<com.example.data.model.MovimentacaoCaixa>,
+    val resumoPorUsuario: List<EstoqueMovimentacaoResumoUsuario>,
+    val resumoPorSku: List<EstoqueSkuConsolidadoRow>,
+    val totalEstoqueAtualQtd: Long,
+    val totalEstoqueAtualPaletes: Long,
+    val totalEntradasQtd: Long,
+    val totalEntradasPaletes: Long,
+    val totalSaidasProducaoQtd: Long,
+    val totalSaidasProducaoPaletes: Long,
+    val totalSaidasCdQtd: Long,
+    val totalSaidasCdPaletes: Long,
+    val totalRetornosQtd: Long,
+    val totalRetornosPaletes: Long,
+    val totalTransferencias: Int,
+)
+
+internal fun timestampToIsoDate(timestamp: Timestamp?): String {
+    if (timestamp == null) return ""
+    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getDefault()
+    }
+    return sdf.format(timestamp.toDate())
+}
+
+internal fun formatReportDateOnly(timestamp: Timestamp?): String {
+    if (timestamp == null) return "-"
+    val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("pt-BR")).apply {
+        timeZone = TimeZone.getDefault()
+    }
+    return sdf.format(timestamp.toDate())
+}
+
+internal fun formatReportTimeOnly(timestamp: Timestamp?): String {
+    if (timestamp == null) return "-"
+    val sdf = SimpleDateFormat("HH:mm", Locale.forLanguageTag("pt-BR")).apply {
+        timeZone = TimeZone.getDefault()
+    }
+    return sdf.format(timestamp.toDate())
+}
+
+internal fun formatReportWeekdayPtBr(timestamp: Timestamp?): String {
+    if (timestamp == null) return "-"
+    val sdf = SimpleDateFormat("EEEE", Locale.forLanguageTag("pt-BR")).apply {
+        timeZone = TimeZone.getDefault()
+    }
+    val raw = sdf.format(timestamp.toDate())
+    return raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.forLanguageTag("pt-BR")) else it.toString() }
+}
+
+fun filtrarMovimentacoesCaixas(
+    movimentacoes: List<com.example.data.model.MovimentacaoCaixa>,
+    scope: ConsolidatedExportScope,
+    anchorIso: String,
+    targetContaUserId: String? = null,
+): List<com.example.data.model.MovimentacaoCaixa> {
+    val contaFilter = targetContaUserId?.trim()?.takeIf { it.isNotBlank() }
+    val modo = scope.toPeriodoVisualizacao()
+    return movimentacoes
+        .filter { mov ->
+            val matchesConta = contaFilter == null || mov.userId == contaFilter
+            val refIso = mov.dataReferencia.trim().takeIf { com.example.data.model.isValidIsoDate(it) }
+                ?: timestampToIsoDate(mov.criadoEm)
+            val matchesPeriodo = refIso.isNotBlank() && com.example.data.model.pertenceAoPeriodo(
+                dataIso = refIso,
+                anchorIso = anchorIso,
+                modo = modo,
+            )
+            matchesConta && matchesPeriodo
+        }
+        .sortedByDescending { it.criadoEm?.seconds ?: 0L }
+}
+
+fun buildEstoqueCaixasReportMetrics(
+    ruasResumo: List<com.example.data.model.RuaEstoqueResumo>,
+    movimentacoesFiltradas: List<com.example.data.model.MovimentacaoCaixa>,
+): EstoqueCaixasReportMetrics {
+    val totalAtualQtd = ruasResumo.sumOf { it.totalQuantidade }
+    val totalAtualPaletes = ruasResumo.sumOf { it.totalPaletes }
+
+    val entradas = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.ENTRADA }
+    val saidasProd = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_PRODUCAO }
+    val saidasCd = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_CD }
+    val retornos = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.RETORNO }
+    val transferencias = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.TRANSFERENCIA }
+
+    val resumoPorUsuario = movimentacoesFiltradas
+        .groupBy { mov ->
+            val uid = mov.userId.trim()
+            val email = mov.usuarioEmail.trim().lowercase()
+            if (uid.isNotBlank()) uid else email.ifBlank { "desconhecido" }
+        }
+        .map { (key, items) ->
+            val nome = items.firstOrNull { it.usuarioNome.isNotBlank() }?.usuarioNome.orEmpty()
+            val email = items.firstOrNull { it.usuarioEmail.isNotBlank() }?.usuarioEmail.orEmpty()
+            val uEntradas = items.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.ENTRADA }
+            val uSaidasProd = items.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_PRODUCAO }
+            val uSaidasCd = items.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_CD }
+            val uRetornos = items.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.RETORNO }
+            EstoqueMovimentacaoResumoUsuario(
+                userId = key,
+                usuarioNome = nome,
+                usuarioEmail = email,
+                entradasQtd = uEntradas.sumOf { it.quantidade },
+                entradasPaletes = uEntradas.sumOf { it.numeroPaletes },
+                saidasProducaoQtd = uSaidasProd.sumOf { it.quantidade },
+                saidasProducaoPaletes = uSaidasProd.sumOf { it.numeroPaletes },
+                saidasCdQtd = uSaidasCd.sumOf { it.quantidade },
+                saidasCdPaletes = uSaidasCd.sumOf { it.numeroPaletes },
+                retornosQtd = uRetornos.sumOf { it.quantidade },
+                retornosPaletes = uRetornos.sumOf { it.numeroPaletes },
+                transferenciasCount = items.count { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.TRANSFERENCIA },
+                ajustesCount = items.count { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.AJUSTE },
+                exclusoesCount = items.count { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.EXCLUSAO },
+            )
+        }
+        .sortedBy { it.usuarioDisplay.lowercase() }
+
+    val estoquePorSkuEntries = ruasResumo.flatMap { r ->
+        r.caixas.map { c -> r.rua.nome to c }
+    }
+    val allSkuKeys = (
+        estoquePorSkuEntries.map { it.second.sku.trim().uppercase() } +
+            movimentacoesFiltradas.map { it.sku.trim().uppercase() }
+        ).filter { it.isNotBlank() }.distinct().sorted()
+
+    val resumoPorSku = allSkuKeys.map { skuKey ->
+        val caixasSku = estoquePorSkuEntries.filter { it.second.sku.trim().uppercase() == skuKey }
+        val movsSku = movimentacoesFiltradas.filter { it.sku.trim().uppercase() == skuKey }
+        val skuDisplay = caixasSku.firstOrNull()?.second?.sku?.trim().orEmpty()
+            .ifBlank { movsSku.firstOrNull()?.sku?.trim().orEmpty() }
+            .ifBlank { skuKey }
+        val descricao = (caixasSku.map { it.second.descricao.trim() } + movsSku.map { it.descricao.trim() })
+            .firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "-" }
+        val ruasNomes = caixasSku.map { it.first.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+        EstoqueSkuConsolidadoRow(
+            skuKey = skuKey,
+            skuDisplay = skuDisplay,
+            descricao = descricao,
+            ruasResumo = if (ruasNomes.isEmpty()) "-" else ruasNomes.joinToString(", "),
+            quantidadeAtual = caixasSku.sumOf { it.second.quantidade },
+            paletesAtuais = caixasSku.sumOf { it.second.numeroPaletes.coerceAtLeast(1L) },
+            entradasPeriodoQtd = movsSku.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.ENTRADA }.sumOf { it.quantidade },
+            saidasProducaoPeriodoQtd = movsSku.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_PRODUCAO }.sumOf { it.quantidade },
+            saidasCdPeriodoQtd = movsSku.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_CD }.sumOf { it.quantidade },
+            retornosPeriodoQtd = movsSku.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.RETORNO }.sumOf { it.quantidade },
+        )
+    }
+
+    return EstoqueCaixasReportMetrics(
+        ruasResumo = ruasResumo.sortedBy { it.rua.nome.lowercase() },
+        movimentacoesFiltradas = movimentacoesFiltradas,
+        resumoPorUsuario = resumoPorUsuario,
+        resumoPorSku = resumoPorSku,
+        totalEstoqueAtualQtd = totalAtualQtd,
+        totalEstoqueAtualPaletes = totalAtualPaletes,
+        totalEntradasQtd = entradas.sumOf { it.quantidade },
+        totalEntradasPaletes = entradas.sumOf { it.numeroPaletes },
+        totalSaidasProducaoQtd = saidasProd.sumOf { it.quantidade },
+        totalSaidasProducaoPaletes = saidasProd.sumOf { it.numeroPaletes },
+        totalSaidasCdQtd = saidasCd.sumOf { it.quantidade },
+        totalSaidasCdPaletes = saidasCd.sumOf { it.numeroPaletes },
+        totalRetornosQtd = retornos.sumOf { it.quantidade },
+        totalRetornosPaletes = retornos.sumOf { it.numeroPaletes },
+        totalTransferencias = transferencias.size,
+    )
+}
+
+fun buildEstoqueCaixasExportFileName(
+    scope: ConsolidatedExportScope,
+    anchorDateIso: String,
+): String {
+    val safeDate = anchorDateIso.trim().ifBlank { "sem_data" }
+        .replace(Regex("[^0-9A-Za-z_-]"), "-")
+    return when (scope) {
+        ConsolidatedExportScope.DIA -> "Estoque_Caixas_Dia_$safeDate.xlsx"
+        ConsolidatedExportScope.SEMANA -> {
+            val w = com.example.data.model.calcularIsoWeek(anchorDateIso)
+            "Estoque_Caixas_${w.key}.xlsx"
+        }
+        ConsolidatedExportScope.MES -> {
+            val parts = com.example.data.model.parseIsoDateParts(anchorDateIso)
+            val ym = if (parts != null) {
+                "%04d-%02d".format(Locale.US, parts.first, parts.second)
+            } else {
+                safeDate
+            }
+            "Estoque_Caixas_Mes_$ym.xlsx"
+        }
+    }
 }

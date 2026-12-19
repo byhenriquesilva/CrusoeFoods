@@ -1,9 +1,12 @@
 package com.example.data.export
 
 import com.example.data.model.Movimentacao
+import com.example.data.model.MovimentacaoCaixa
 import com.example.data.model.RegistroDiario
+import com.example.data.model.RuaEstoqueResumo
 import com.example.data.model.SkuAgrupado
 import com.example.data.model.TipoMovimentacao
+import com.example.data.model.TipoMovimentacaoCaixa
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -139,6 +142,455 @@ object ExcelReportWriter {
             )
         }
         return out.toByteArray()
+    }
+
+    fun generateEstoqueCaixas(
+        scope: ConsolidatedExportScope,
+        anchorDateIso: String,
+        ruasResumo: List<RuaEstoqueResumo>,
+        movimentacoes: List<MovimentacaoCaixa>,
+        contaEscopoLabel: String? = null,
+    ): ByteArray {
+        val metrics = buildEstoqueCaixasReportMetrics(
+            ruasResumo = ruasResumo,
+            movimentacoesFiltradas = movimentacoes,
+        )
+        val scopeSubtitle = formatConsolidatedScopeSubtitle(scope, anchorDateIso)
+        val scopeConta = contaEscopoLabel?.takeIf { it.isNotBlank() } ?: "Todas as contas"
+        val sheetNames = listOf(
+            "Estoque Atual",
+            "Movimentações",
+            "Resumo por Conta",
+            "Resumo por SKU",
+        )
+        val out = ByteArrayOutputStream(64 * 1024)
+        ZipOutputStream(out).use { zip ->
+            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml(sheetNames.size))
+            writeZipEntry(zip, "_rels/.rels", rootRelsXml())
+            writeZipEntry(zip, "xl/workbook.xml", workbookXml(sheetNames))
+            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(sheetNames.size))
+            writeZipEntry(zip, "xl/styles.xml", stylesXml())
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet1.xml",
+                buildEstoqueAtualSheetXml(
+                    scopeSubtitle = scopeSubtitle,
+                    contaEscopo = scopeConta,
+                    metrics = metrics,
+                ),
+            )
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet2.xml",
+                buildEstoqueMovimentacoesSheetXml(
+                    scopeSubtitle = scopeSubtitle,
+                    contaEscopo = scopeConta,
+                    metrics = metrics,
+                ),
+            )
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet3.xml",
+                buildEstoqueResumoPorContaSheetXml(
+                    scopeSubtitle = scopeSubtitle,
+                    contaEscopo = scopeConta,
+                    metrics = metrics,
+                ),
+            )
+            writeZipEntry(
+                zip,
+                "xl/worksheets/sheet4.xml",
+                buildEstoqueResumoPorSkuSheetXml(
+                    scopeSubtitle = scopeSubtitle,
+                    contaEscopo = scopeConta,
+                    metrics = metrics,
+                ),
+            )
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildEstoqueAtualSheetXml(
+        scopeSubtitle: String,
+        contaEscopo: String,
+        metrics: EstoqueCaixasReportMetrics,
+    ): String {
+        val widths = listOf(18, 16, 36, 16, 14, 12, 24, 14, 10, 24)
+        val colCount = widths.size
+        val lastCol = cellRef(1, colCount - 1).replace(Regex("[0-9]+"), "")
+        val merges = mutableListOf("A1:${lastCol}1", "A2:${lastCol}2", "A4:${lastCol}4")
+        val sb = StringBuilder(16 * 1024)
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("<cols>")
+        widths.forEachIndexed { idx, w -> sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""") }
+        sb.append("</cols><sheetData>")
+
+        sb.append("""<row r="1" ht="30" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, "ESTOQUE ATUAL DE CAIXAS POR RUA — $scopeSubtitle", STYLE_BANNER)
+        sb.append("</row>")
+
+        sb.append("""<row r="2" ht="20" customHeight="1">""")
+        appendMergedRowString(
+            sb,
+            2,
+            colCount,
+            "Escopo: $contaEscopo   |   Ruas: ${metrics.ruasResumo.size}   |   Caixas em estoque: ${formatReportCount(metrics.totalEstoqueAtualQtd)}   |   Paletes: ${formatReportCount(metrics.totalEstoqueAtualPaletes)}   |   Gerado em: ${formatReportGeneratedAtNow()}",
+            STYLE_META,
+        )
+        sb.append("</row>")
+        sb.append("""<row r="3" ht="8" customHeight="1"/>""")
+        sb.append("""<row r="4" ht="18" customHeight="1">""")
+        appendMergedRowString(sb, 4, colCount, "Cada linha representa 1 palete/entrada armazenado atualmente no estoque de caixas.", STYLE_EMPTY_MSG)
+        sb.append("</row>")
+
+        val headers = listOf("Rua", "SKU", "Descrição", "Lote", "Qtd. Caixas", "Paletes", "Adicionado por", "Data Entrada", "Hora", "Observação")
+        val headerRow = 5
+        sb.append("""<row r="$headerRow" ht="26" customHeight="1">""")
+        headers.forEachIndexed { c, title -> appendStringCell(sb, headerRow, c, title, STYLE_TBL_HEADER) }
+        sb.append("</row>")
+
+        val entries = metrics.ruasResumo.flatMap { r -> r.caixas.map { c -> r.rua.nome to c } }
+        val firstDataRow = headerRow + 1
+        if (entries.isEmpty()) {
+            sb.append("""<row r="$firstDataRow" ht="28" customHeight="1">""")
+            appendMergedRowString(sb, firstDataRow, colCount, "Nenhuma caixa armazenada no estoque atualmente.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+            merges.add("A$firstDataRow:${lastCol}$firstDataRow")
+        } else {
+            entries.forEachIndexed { idx, (ruaNome, caixa) ->
+                val r = firstDataRow + idx
+                val isOdd = idx % 2 == 1
+                val tStyle = if (isOdd) STYLE_ROW_TEXT_ODD else STYLE_ROW_TEXT_EVEN
+                val cStyle = if (isOdd) STYLE_ROW_CENTER_ODD else STYLE_ROW_CENTER_EVEN
+                val nStyle = if (isOdd) STYLE_ROW_NUM_ODD else STYLE_ROW_NUM_EVEN
+                sb.append("""<row r="$r" ht="22" customHeight="1">""")
+                appendStringCell(sb, r, 0, ruaNome, cStyle)
+                appendStringCell(sb, r, 1, caixa.sku, cStyle)
+                appendStringCell(sb, r, 2, caixa.descricao, tStyle)
+                appendStringCell(sb, r, 3, caixa.lote.ifBlank { "-" }, cStyle)
+                appendNumberCell(sb, r, 4, caixa.quantidade, nStyle)
+                appendNumberCell(sb, r, 5, caixa.numeroPaletes.coerceAtLeast(1L), nStyle)
+                appendStringCell(sb, r, 6, caixa.autorDisplay.ifBlank { "-" }, tStyle)
+                appendStringCell(sb, r, 7, formatReportDateOnly(caixa.lancadoEm), cStyle)
+                appendStringCell(sb, r, 8, formatReportTimeOnly(caixa.lancadoEm), cStyle)
+                appendStringCell(sb, r, 9, caixa.observacao.ifBlank { "-" }, tStyle)
+                sb.append("</row>")
+            }
+            val lastDataRow = firstDataRow + entries.size - 1
+            val totalRow = lastDataRow + 1
+            sb.append("""<row r="$totalRow" ht="25" customHeight="1">""")
+            appendStringCell(sb, totalRow, 0, "TOTAL EM ESTOQUE (${entries.size} entrada(s))", STYLE_TOTAL_LABEL)
+            for (c in 1..3) appendStringCell(sb, totalRow, c, "", STYLE_TOTAL_LABEL)
+            appendFormulaNumberCell(sb, totalRow, 4, "SUM(E$firstDataRow:E$lastDataRow)", metrics.totalEstoqueAtualQtd, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 5, "SUM(F$firstDataRow:F$lastDataRow)", metrics.totalEstoqueAtualPaletes, STYLE_TOTAL_NUM)
+            for (c in 6 until colCount) appendStringCell(sb, totalRow, c, "", STYLE_TOTAL_LABEL)
+            sb.append("</row>")
+            merges.add("A$totalRow:D$totalRow")
+            merges.add("G$totalRow:${lastCol}$totalRow")
+        }
+        sb.append("</sheetData>")
+        if (entries.isNotEmpty()) {
+            val lastDataRow = firstDataRow + entries.size - 1
+            sb.append("""<autoFilter ref="A$headerRow:${lastCol}$lastDataRow"/>""")
+        }
+        sb.append("""<mergeCells count="${merges.size}">""")
+        merges.forEach { sb.append("""<mergeCell ref="$it"/>""") }
+        sb.append("""</mergeCells><pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>""")
+        return sb.toString()
+    }
+
+    private fun buildEstoqueMovimentacoesSheetXml(
+        scopeSubtitle: String,
+        contaEscopo: String,
+        metrics: EstoqueCaixasReportMetrics,
+    ): String {
+        val widths = listOf(12, 16, 8, 22, 14, 34, 14, 13, 10, 18, 18, 22, 22, 26, 30)
+        val colCount = widths.size
+        val lastCol = cellRef(1, colCount - 1).replace(Regex("[0-9]+"), "")
+        val merges = mutableListOf("A1:${lastCol}1", "A2:${lastCol}2", "A4:${lastCol}4")
+        val sb = StringBuilder(24 * 1024)
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("<cols>")
+        widths.forEachIndexed { idx, w -> sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""") }
+        sb.append("</cols><sheetData>")
+
+        sb.append("""<row r="1" ht="30" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, "MOVIMENTAÇÕES DO ESTOQUE DE CAIXAS — $scopeSubtitle", STYLE_BANNER)
+        sb.append("</row>")
+        sb.append("""<row r="2" ht="20" customHeight="1">""")
+        appendMergedRowString(
+            sb,
+            2,
+            colCount,
+            "Escopo: $contaEscopo   |   Entradas: ${formatReportCount(metrics.totalEntradasQtd)}   |   Saídas Produção: ${formatReportCount(metrics.totalSaidasProducaoQtd)}   |   Saídas CD: ${formatReportCount(metrics.totalSaidasCdQtd)}   |   Retornos: ${formatReportCount(metrics.totalRetornosQtd)}   |   Transferências: ${metrics.totalTransferencias}",
+            STYLE_META,
+        )
+        sb.append("</row>")
+        sb.append("""<row r="3" ht="8" customHeight="1"/>""")
+        sb.append("""<row r="4" ht="18" customHeight="1">""")
+        appendMergedRowString(sb, 4, colCount, "Histórico completo de entradas, saídas (Produção / CD), retornos da produção, transferências entre ruas e ajustes.", STYLE_EMPTY_MSG)
+        sb.append("</row>")
+
+        val headers = listOf(
+            "Data", "Dia da Semana", "Hora", "Tipo de Movimento", "SKU", "Descrição",
+            "Lote", "Qtd. Caixas", "Paletes", "Origem", "Destino / Rua", "Setor / Turno",
+            "Usuário", "E-mail", "Observação",
+        )
+        val headerRow = 5
+        sb.append("""<row r="$headerRow" ht="26" customHeight="1">""")
+        headers.forEachIndexed { c, title -> appendStringCell(sb, headerRow, c, title, STYLE_TBL_HEADER) }
+        sb.append("</row>")
+
+        val movs = metrics.movimentacoesFiltradas
+        val firstDataRow = headerRow + 1
+        if (movs.isEmpty()) {
+            sb.append("""<row r="$firstDataRow" ht="28" customHeight="1">""")
+            appendMergedRowString(sb, firstDataRow, colCount, "Nenhuma movimentação registrada neste período.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+            merges.add("A$firstDataRow:${lastCol}$firstDataRow")
+        } else {
+            movs.forEachIndexed { idx, mov ->
+                val r = firstDataRow + idx
+                val isOdd = idx % 2 == 1
+                val tStyle = if (isOdd) STYLE_ROW_TEXT_ODD else STYLE_ROW_TEXT_EVEN
+                val cStyle = if (isOdd) STYLE_ROW_CENTER_ODD else STYLE_ROW_CENTER_EVEN
+                val nStyle = if (isOdd) STYLE_ROW_NUM_ODD else STYLE_ROW_NUM_EVEN
+                val badgeStyle = when (mov.tipoEnum) {
+                    TipoMovimentacaoCaixa.SAIDA_PRODUCAO, TipoMovimentacaoCaixa.SAIDA_CD, TipoMovimentacaoCaixa.EXCLUSAO -> STYLE_BADGE_SAIDA
+                    TipoMovimentacaoCaixa.ENTRADA, TipoMovimentacaoCaixa.RETORNO -> STYLE_BADGE_RETORNO
+                    else -> cStyle
+                }
+                val origemLabel = when (mov.tipoEnum) {
+                    TipoMovimentacaoCaixa.ENTRADA -> "Fornecedor / Manual"
+                    TipoMovimentacaoCaixa.RETORNO -> "Produção"
+                    else -> mov.ruaOrigemNome.ifBlank { "-" }
+                }
+                val destinoLabel = when (mov.tipoEnum) {
+                    TipoMovimentacaoCaixa.SAIDA_PRODUCAO -> "Produção"
+                    TipoMovimentacaoCaixa.SAIDA_CD -> "CD"
+                    TipoMovimentacaoCaixa.EXCLUSAO -> "Removido"
+                    else -> mov.ruaDestinoNome.ifBlank { "-" }
+                }
+                val setorTurno = listOf(mov.setor.trim(), mov.turno.trim()).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { "-" }
+                sb.append("""<row r="$r" ht="22" customHeight="1">""")
+                appendStringCell(sb, r, 0, formatReportDateOnly(mov.criadoEm), cStyle)
+                appendStringCell(sb, r, 1, formatReportWeekdayPtBr(mov.criadoEm), cStyle)
+                appendStringCell(sb, r, 2, formatReportTimeOnly(mov.criadoEm), cStyle)
+                appendStringCell(sb, r, 3, mov.tipoEnum.label, badgeStyle)
+                appendStringCell(sb, r, 4, mov.sku, cStyle)
+                appendStringCell(sb, r, 5, mov.descricao, tStyle)
+                appendStringCell(sb, r, 6, mov.lote.ifBlank { "-" }, cStyle)
+                appendNumberCell(sb, r, 7, mov.quantidade, nStyle)
+                appendNumberCell(sb, r, 8, mov.numeroPaletes, nStyle)
+                appendStringCell(sb, r, 9, origemLabel, tStyle)
+                appendStringCell(sb, r, 10, destinoLabel, tStyle)
+                appendStringCell(sb, r, 11, setorTurno, cStyle)
+                appendStringCell(sb, r, 12, mov.autorDisplay, tStyle)
+                appendStringCell(sb, r, 13, mov.usuarioEmail.ifBlank { "-" }, tStyle)
+                appendStringCell(sb, r, 14, mov.observacao.ifBlank { "-" }, tStyle)
+                sb.append("</row>")
+            }
+            val lastDataRow = firstDataRow + movs.size - 1
+            val totalRow = lastDataRow + 1
+            sb.append("""<row r="$totalRow" ht="25" customHeight="1">""")
+            appendStringCell(sb, totalRow, 0, "TOTAL MOVIMENTAÇÕES (${movs.size} registro(s))", STYLE_TOTAL_LABEL)
+            for (c in 1..6) appendStringCell(sb, totalRow, c, "", STYLE_TOTAL_LABEL)
+            appendFormulaNumberCell(sb, totalRow, 7, "SUM(H$firstDataRow:H$lastDataRow)", movs.sumOf { it.quantidade }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 8, "SUM(I$firstDataRow:I$lastDataRow)", movs.sumOf { it.numeroPaletes }, STYLE_TOTAL_NUM)
+            for (c in 9 until colCount) appendStringCell(sb, totalRow, c, "", STYLE_TOTAL_LABEL)
+            sb.append("</row>")
+            merges.add("A$totalRow:G$totalRow")
+            merges.add("J$totalRow:${lastCol}$totalRow")
+        }
+        sb.append("</sheetData>")
+        if (movs.isNotEmpty()) {
+            val lastDataRow = firstDataRow + movs.size - 1
+            sb.append("""<autoFilter ref="A$headerRow:${lastCol}$lastDataRow"/>""")
+        }
+        sb.append("""<mergeCells count="${merges.size}">""")
+        merges.forEach { sb.append("""<mergeCell ref="$it"/>""") }
+        sb.append("""</mergeCells><pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>""")
+        return sb.toString()
+    }
+
+    private fun buildEstoqueResumoPorContaSheetXml(
+        scopeSubtitle: String,
+        contaEscopo: String,
+        metrics: EstoqueCaixasReportMetrics,
+    ): String {
+        val widths = listOf(24, 28, 14, 11, 16, 11, 14, 11, 14, 11, 13, 10, 10)
+        val colCount = widths.size
+        val lastCol = cellRef(1, colCount - 1).replace(Regex("[0-9]+"), "")
+        val merges = mutableListOf("A1:${lastCol}1", "A2:${lastCol}2")
+        val sb = StringBuilder(12 * 1024)
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("<cols>")
+        widths.forEachIndexed { idx, w -> sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""") }
+        sb.append("</cols><sheetData>")
+
+        sb.append("""<row r="1" ht="30" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, "RESUMO DE MOVIMENTAÇÕES POR CONTA — $scopeSubtitle", STYLE_BANNER)
+        sb.append("</row>")
+        sb.append("""<row r="2" ht="20" customHeight="1">""")
+        appendMergedRowString(sb, 2, colCount, "Escopo: $contaEscopo   |   Contas com movimento: ${metrics.resumoPorUsuario.size}   |   Gerado em: ${formatReportGeneratedAtNow()}", STYLE_META)
+        sb.append("</row>")
+        sb.append("""<row r="3" ht="8" customHeight="1"/>""")
+
+        val headers = listOf(
+            "Usuário", "E-mail", "Entradas (Qtd)", "Entr. (Pal.)",
+            "Saída Prod. (Qtd)", "Prod. (Pal.)", "Saída CD (Qtd)", "CD (Pal.)",
+            "Retornos (Qtd)", "Ret. (Pal.)", "Transferências", "Ajustes", "Exclusões",
+        )
+        val headerRow = 4
+        sb.append("""<row r="$headerRow" ht="26" customHeight="1">""")
+        headers.forEachIndexed { c, title -> appendStringCell(sb, headerRow, c, title, STYLE_TBL_HEADER) }
+        sb.append("</row>")
+
+        val users = metrics.resumoPorUsuario
+        val firstDataRow = headerRow + 1
+        if (users.isEmpty()) {
+            sb.append("""<row r="$firstDataRow" ht="28" customHeight="1">""")
+            appendMergedRowString(sb, firstDataRow, colCount, "Nenhuma movimentação por conta neste período.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+            merges.add("A$firstDataRow:${lastCol}$firstDataRow")
+        } else {
+            users.forEachIndexed { idx, u ->
+                val r = firstDataRow + idx
+                val isOdd = idx % 2 == 1
+                val tStyle = if (isOdd) STYLE_ROW_TEXT_ODD else STYLE_ROW_TEXT_EVEN
+                val nStyle = if (isOdd) STYLE_ROW_NUM_ODD else STYLE_ROW_NUM_EVEN
+                sb.append("""<row r="$r" ht="22" customHeight="1">""")
+                appendStringCell(sb, r, 0, u.usuarioDisplay, tStyle)
+                appendStringCell(sb, r, 1, u.usuarioEmail.ifBlank { "-" }, tStyle)
+                appendNumberCell(sb, r, 2, u.entradasQtd, nStyle)
+                appendNumberCell(sb, r, 3, u.entradasPaletes, nStyle)
+                appendNumberCell(sb, r, 4, u.saidasProducaoQtd, nStyle)
+                appendNumberCell(sb, r, 5, u.saidasProducaoPaletes, nStyle)
+                appendNumberCell(sb, r, 6, u.saidasCdQtd, nStyle)
+                appendNumberCell(sb, r, 7, u.saidasCdPaletes, nStyle)
+                appendNumberCell(sb, r, 8, u.retornosQtd, nStyle)
+                appendNumberCell(sb, r, 9, u.retornosPaletes, nStyle)
+                appendNumberCell(sb, r, 10, u.transferenciasCount.toLong(), nStyle)
+                appendNumberCell(sb, r, 11, u.ajustesCount.toLong(), nStyle)
+                appendNumberCell(sb, r, 12, u.exclusoesCount.toLong(), nStyle)
+                sb.append("</row>")
+            }
+            val lastDataRow = firstDataRow + users.size - 1
+            val totalRow = lastDataRow + 1
+            sb.append("""<row r="$totalRow" ht="25" customHeight="1">""")
+            appendStringCell(sb, totalRow, 0, "TOTAL GERAL (${users.size} conta(s))", STYLE_TOTAL_LABEL)
+            appendStringCell(sb, totalRow, 1, "", STYLE_TOTAL_LABEL)
+            appendFormulaNumberCell(sb, totalRow, 2, "SUM(C$firstDataRow:C$lastDataRow)", users.sumOf { it.entradasQtd }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 3, "SUM(D$firstDataRow:D$lastDataRow)", users.sumOf { it.entradasPaletes }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 4, "SUM(E$firstDataRow:E$lastDataRow)", users.sumOf { it.saidasProducaoQtd }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 5, "SUM(F$firstDataRow:F$lastDataRow)", users.sumOf { it.saidasProducaoPaletes }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 6, "SUM(G$firstDataRow:G$lastDataRow)", users.sumOf { it.saidasCdQtd }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 7, "SUM(H$firstDataRow:H$lastDataRow)", users.sumOf { it.saidasCdPaletes }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 8, "SUM(I$firstDataRow:I$lastDataRow)", users.sumOf { it.retornosQtd }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 9, "SUM(J$firstDataRow:J$lastDataRow)", users.sumOf { it.retornosPaletes }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 10, "SUM(K$firstDataRow:K$lastDataRow)", users.sumOf { it.transferenciasCount.toLong() }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 11, "SUM(L$firstDataRow:L$lastDataRow)", users.sumOf { it.ajustesCount.toLong() }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 12, "SUM(M$firstDataRow:M$lastDataRow)", users.sumOf { it.exclusoesCount.toLong() }, STYLE_TOTAL_NUM)
+            sb.append("</row>")
+            merges.add("A$totalRow:B$totalRow")
+        }
+        sb.append("</sheetData>")
+        if (users.isNotEmpty()) {
+            val lastDataRow = firstDataRow + users.size - 1
+            sb.append("""<autoFilter ref="A$headerRow:${lastCol}$lastDataRow"/>""")
+        }
+        sb.append("""<mergeCells count="${merges.size}">""")
+        merges.forEach { sb.append("""<mergeCell ref="$it"/>""") }
+        sb.append("""</mergeCells><pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>""")
+        return sb.toString()
+    }
+
+    private fun buildEstoqueResumoPorSkuSheetXml(
+        scopeSubtitle: String,
+        contaEscopo: String,
+        metrics: EstoqueCaixasReportMetrics,
+    ): String {
+        val widths = listOf(16, 36, 26, 14, 11, 14, 16, 14, 14)
+        val colCount = widths.size
+        val lastCol = cellRef(1, colCount - 1).replace(Regex("[0-9]+"), "")
+        val merges = mutableListOf("A1:${lastCol}1", "A2:${lastCol}2")
+        val sb = StringBuilder(12 * 1024)
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("<cols>")
+        widths.forEachIndexed { idx, w -> sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""") }
+        sb.append("</cols><sheetData>")
+
+        sb.append("""<row r="1" ht="30" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, "RESUMO POR SKU (ESTOQUE ATUAL E MOVIMENTAÇÕES) — $scopeSubtitle", STYLE_BANNER)
+        sb.append("</row>")
+        sb.append("""<row r="2" ht="20" customHeight="1">""")
+        appendMergedRowString(sb, 2, colCount, "Escopo: $contaEscopo   |   SKUs listados: ${metrics.resumoPorSku.size}   |   Gerado em: ${formatReportGeneratedAtNow()}", STYLE_META)
+        sb.append("</row>")
+        sb.append("""<row r="3" ht="8" customHeight="1"/>""")
+
+        val headers = listOf(
+            "SKU", "Descrição", "Ruas Atuais", "Estoque Atual", "Paletes",
+            "Entradas Per.", "Saídas Prod.", "Saídas CD", "Retornos Per.",
+        )
+        val headerRow = 4
+        sb.append("""<row r="$headerRow" ht="26" customHeight="1">""")
+        headers.forEachIndexed { c, title -> appendStringCell(sb, headerRow, c, title, STYLE_TBL_HEADER) }
+        sb.append("</row>")
+
+        val rows = metrics.resumoPorSku
+        val firstDataRow = headerRow + 1
+        if (rows.isEmpty()) {
+            sb.append("""<row r="$firstDataRow" ht="28" customHeight="1">""")
+            appendMergedRowString(sb, firstDataRow, colCount, "Nenhum SKU encontrado no estoque ou nas movimentações do período.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+            merges.add("A$firstDataRow:${lastCol}$firstDataRow")
+        } else {
+            rows.forEachIndexed { idx, item ->
+                val r = firstDataRow + idx
+                val isOdd = idx % 2 == 1
+                val tStyle = if (isOdd) STYLE_ROW_TEXT_ODD else STYLE_ROW_TEXT_EVEN
+                val cStyle = if (isOdd) STYLE_ROW_CENTER_ODD else STYLE_ROW_CENTER_EVEN
+                val nStyle = if (isOdd) STYLE_ROW_NUM_ODD else STYLE_ROW_NUM_EVEN
+                sb.append("""<row r="$r" ht="22" customHeight="1">""")
+                appendStringCell(sb, r, 0, item.skuDisplay, cStyle)
+                appendStringCell(sb, r, 1, item.descricao, tStyle)
+                appendStringCell(sb, r, 2, item.ruasResumo, tStyle)
+                appendNumberCell(sb, r, 3, item.quantidadeAtual, nStyle)
+                appendNumberCell(sb, r, 4, item.paletesAtuais, nStyle)
+                appendNumberCell(sb, r, 5, item.entradasPeriodoQtd, nStyle)
+                appendNumberCell(sb, r, 6, item.saidasProducaoPeriodoQtd, nStyle)
+                appendNumberCell(sb, r, 7, item.saidasCdPeriodoQtd, nStyle)
+                appendNumberCell(sb, r, 8, item.retornosPeriodoQtd, nStyle)
+                sb.append("</row>")
+            }
+            val lastDataRow = firstDataRow + rows.size - 1
+            val totalRow = lastDataRow + 1
+            sb.append("""<row r="$totalRow" ht="25" customHeight="1">""")
+            appendStringCell(sb, totalRow, 0, "TOTAL GERAL (${rows.size} SKU(s))", STYLE_TOTAL_LABEL)
+            appendStringCell(sb, totalRow, 1, "", STYLE_TOTAL_LABEL)
+            appendStringCell(sb, totalRow, 2, "", STYLE_TOTAL_LABEL)
+            appendFormulaNumberCell(sb, totalRow, 3, "SUM(D$firstDataRow:D$lastDataRow)", rows.sumOf { it.quantidadeAtual }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 4, "SUM(E$firstDataRow:E$lastDataRow)", rows.sumOf { it.paletesAtuais }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 5, "SUM(F$firstDataRow:F$lastDataRow)", rows.sumOf { it.entradasPeriodoQtd }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 6, "SUM(G$firstDataRow:G$lastDataRow)", rows.sumOf { it.saidasProducaoPeriodoQtd }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 7, "SUM(H$firstDataRow:H$lastDataRow)", rows.sumOf { it.saidasCdPeriodoQtd }, STYLE_TOTAL_NUM)
+            appendFormulaNumberCell(sb, totalRow, 8, "SUM(I$firstDataRow:I$lastDataRow)", rows.sumOf { it.retornosPeriodoQtd }, STYLE_TOTAL_NUM)
+            sb.append("</row>")
+            merges.add("A$totalRow:C$totalRow")
+        }
+        sb.append("</sheetData>")
+        if (rows.isNotEmpty()) {
+            val lastDataRow = firstDataRow + rows.size - 1
+            sb.append("""<autoFilter ref="A$headerRow:${lastCol}$lastDataRow"/>""")
+        }
+        sb.append("""<mergeCells count="${merges.size}">""")
+        merges.forEach { sb.append("""<mergeCell ref="$it"/>""") }
+        sb.append("""</mergeCells><pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>""")
+        return sb.toString()
     }
 
     private fun writeZipEntry(zip: ZipOutputStream, path: String, content: String) {

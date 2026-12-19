@@ -5,4 +5,11 @@
     <string name="action_create_record">CRIAR REGISTRO</string>
     <string name="tab_saidas">SAÍDAS</string>
     <string name="tab_retornos">RETORNOS</string>
+    <string name="nav_tab_registros">Registros</string>
+    <string name="nav_tab_caixas">Caixas</string>
+    <string name="nav_tab_rotulos">Rótulos</string>
+    <string name="nav_tab_insumos">Insumos</string>
+    <string name="nav_tab_dev">DEV</string>
+    <string name="under_construction_title">Em construção</string>
+    <string name="under_construction_subtitle">Esta área ainda está em desenvolvimento e estará disponível em breve.</string>
 </resources>

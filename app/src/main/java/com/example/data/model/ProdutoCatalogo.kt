@@ -1,18 +1,27 @@
 package com.example.data.model
 
+import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
+@Keep
 @IgnoreExtraProperties
 data class ProdutoCatalogo(
     @DocumentId val id: String = "",
     val userId: String = "",
     val sku: String = "",
     val nomeItem: String = "",
+    val categoriaId: String = "",
+    val categoriaNome: String = "",
     val criadoPorNome: String = "",
     val criadoPorEmail: String = "",
+    val excluido: Boolean = false,
+    val excluidoEm: Timestamp? = null,
+    val excluidoPorUid: String = "",
+    val excluidoPorNome: String = "",
+    val excluidoPorEmail: String = "",
     @ServerTimestamp val criadoEm: Timestamp? = null,
     @ServerTimestamp val atualizadoEm: Timestamp? = null,
 ) {

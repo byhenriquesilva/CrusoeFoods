@@ -43,3 +43,7 @@ val MinimalErrorLight = Color(0xFFDC2626)
 val MinimalErrorDark = Color(0xFFF87171)
 val MinimalErrorContainerLight = Color(0xFFFEE2E2)
 val MinimalErrorContainerDark = Color(0xFF3B1219)
+
+// Floating Pill Navigation Bar Surface
+val FloatingPillDark = Color(0xFF1E212B)
+val FloatingPillLight = Color(0xFFF6F7FB)

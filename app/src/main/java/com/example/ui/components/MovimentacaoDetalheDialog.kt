@@ -58,6 +58,7 @@ import com.example.ui.theme.LocalSemanticColors
 fun MovimentacaoDetalheDialog(
     movimentacao: Movimentacao,
     isNewlySavedConfirmation: Boolean = false,
+    ruaNomeDisplay: String? = null,
     onDismiss: () -> Unit,
 ) {
     val semantic = LocalSemanticColors.current
@@ -204,6 +205,47 @@ fun MovimentacaoDetalheDialog(
                             label = "Data/Hora do Lançamento",
                             value = formatTimestampFull(movimentacao.lancadoEm),
                         )
+                        if (tipoEnum == TipoMovimentacao.SAIDA) {
+                            DetalheDivider()
+                            DetalheCampoRow(
+                                label = "Destino",
+                                value = movimentacao.resolvedDestinoSaida().label,
+                            )
+                        }
+                        if (movimentacao.estoqueBaixadoQtd > 0L || movimentacao.estoqueRetornadoQtd > 0L ||
+                            (tipoEnum == TipoMovimentacao.RETORNO && movimentacao.estoqueRuaId.isNotBlank())
+                        ) {
+                            DetalheDivider()
+                            val ruaLabel = ruaNomeDisplay?.takeIf { it.isNotBlank() }
+                                ?: movimentacao.estoqueRuaId.takeIf { it.isNotBlank() }
+                            val estoqueResumo = buildString {
+                                if (movimentacao.estoqueRetornadoQtd > 0L) {
+                                    append("+${formatCount(movimentacao.estoqueRetornadoQtd)} un devolvidas ao estoque")
+                                    if (ruaLabel != null) append(" ($ruaLabel)")
+                                } else if (tipoEnum == TipoMovimentacao.RETORNO && ruaLabel != null) {
+                                    append("Retornou para o estoque ($ruaLabel)")
+                                }
+                                if (movimentacao.estoqueBaixadoQtd > 0L) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("-${formatCount(movimentacao.estoqueBaixadoQtd)} un baixadas do estoque")
+                                    if (tipoEnum == TipoMovimentacao.SAIDA) {
+                                        append(" → ${movimentacao.resolvedDestinoSaida().label}")
+                                    }
+                                }
+                            }
+                            DetalheCampoRow(
+                                label = "Estoque de Caixas",
+                                value = estoqueResumo,
+                                monospace = true,
+                            )
+                        }
+                        if (movimentacao.observacao.isNotBlank()) {
+                            DetalheDivider()
+                            DetalheCampoRow(
+                                label = "Observação",
+                                value = movimentacao.observacao,
+                            )
+                        }
                     }
 
                     DetalheSectionCard(

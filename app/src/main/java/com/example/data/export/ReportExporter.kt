@@ -8,7 +8,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.example.data.model.Movimentacao
+import com.example.data.model.MovimentacaoCaixa
 import com.example.data.model.RegistroDiario
+import com.example.data.model.RuaEstoqueResumo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -28,7 +30,6 @@ object ReportExporter {
             val fileName = buildExportFileName(registro, format)
             val bytes = when (format) {
                 ExportFormat.EXCEL -> ExcelReportWriter.generate(registro, movimentacoes)
-                ExportFormat.WORD -> WordReportWriter.generate(registro, movimentacoes)
             }
 
             // 1. Always save a clean shareable copy in cacheDir/exports/ for FileProvider
@@ -67,6 +68,45 @@ object ReportExporter {
                 scope = scope,
                 anchorDateIso = anchorDateIso,
                 entries = entries,
+                contaEscopoLabel = contaEscopoLabel,
+            )
+
+            val shareDir = File(context.cacheDir, CACHE_EXPORTS_DIR).apply { mkdirs() }
+            cleanupOldCachedExports(shareDir, keepFileName = fileName)
+            val shareFile = File(shareDir, fileName)
+            shareFile.writeBytes(bytes)
+
+            val savedLabel = saveVisibleDeviceCopy(
+                context = context,
+                fileName = fileName,
+                mimeType = ExportFormat.EXCEL.mimeType,
+                bytes = bytes,
+            )
+
+            ExportedReportFile(
+                fileName = fileName,
+                savedLocationLabel = savedLabel,
+                shareFile = shareFile,
+                format = ExportFormat.EXCEL,
+            )
+        }
+    }
+
+    suspend fun exportEstoqueCaixasExcelToDevice(
+        context: Context,
+        scope: ConsolidatedExportScope,
+        anchorDateIso: String,
+        ruasResumo: List<RuaEstoqueResumo>,
+        movimentacoes: List<MovimentacaoCaixa>,
+        contaEscopoLabel: String? = null,
+    ): Result<ExportedReportFile> = withContext(Dispatchers.IO) {
+        runCatching {
+            val fileName = buildEstoqueCaixasExportFileName(scope, anchorDateIso)
+            val bytes = ExcelReportWriter.generateEstoqueCaixas(
+                scope = scope,
+                anchorDateIso = anchorDateIso,
+                ruasResumo = ruasResumo,
+                movimentacoes = movimentacoes,
                 contaEscopoLabel = contaEscopoLabel,
             )
 

@@ -17,15 +17,20 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +67,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -99,6 +106,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AnoGrupo
+import com.example.data.model.CategoriaItem
 import com.example.data.model.MesGrupo
 import com.example.data.model.MesNoAnoGrupo
 import com.example.data.model.PeriodoVisualizacao
@@ -112,7 +120,9 @@ import com.example.data.model.agruparPorDia
 import com.example.data.model.agruparPorMes
 import com.example.data.model.agruparPorSemana
 import com.example.data.model.filtrarRegistrosComResumo
+import com.example.data.model.formatarNomesCategoriasPermitidas
 import com.example.data.model.formatarTituloPeriodo
+import com.example.data.model.resolverCategoriasPermitidasDoSetor
 import com.example.data.export.ConsolidatedExportScope
 import com.example.data.export.ReportExporter
 import com.example.ui.components.ApkInstallLaunchResult
@@ -153,6 +163,8 @@ fun RegistrosListScreen(
     onAbrirProdutosClick: () -> Unit,
     onAbrirContasClick: () -> Unit = {},
     onSignOutClick: () -> Unit,
+    bottomOverlayPadding: Dp = 0.dp,
+    excludeBottomWindowInsetsForFloatingBar: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -165,6 +177,7 @@ fun RegistrosListScreen(
     val filtroAtual by viewModel.filtroRegistros.collectAsStateWithLifecycle()
     val setoresDisponiveis by viewModel.todosSetoresDisponiveis.collectAsStateWithLifecycle()
     val setoresCustomizados by viewModel.setoresCustomizados.collectAsStateWithLifecycle()
+    val categoriasDisponiveis by viewModel.categoriasDisponiveis.collectAsStateWithLifecycle()
     val setoresLoadError by viewModel.setoresLoadError.collectAsStateWithLifecycle()
     val ultimoRegistroExcluido by viewModel.ultimoRegistroExcluido.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
@@ -322,8 +335,13 @@ fun RegistrosListScreen(
                 viewModel.restaurarBackup(content) { result ->
                     result.onSuccess { summary ->
                         scope.launch {
+                            val caixasInfo = if (summary.ruasRestauradas > 0 || summary.caixasRestauradas > 0) {
+                                ", ${summary.ruasRestauradas} ruas e ${summary.caixasRestauradas} caixas"
+                            } else {
+                                ""
+                            }
                             snackbarHostState.showSnackbar(
-                                "Restaurado: ${summary.registrosRestaurados} registros, ${summary.movimentacoesRestauradas} lançamentos, ${summary.produtosRestaurados} produtos."
+                                "Restaurado: ${summary.registrosRestaurados} registros, ${summary.movimentacoesRestauradas} lançamentos, ${summary.produtosRestaurados} produtos$caixasInfo."
                             )
                         }
                     }.onFailure { err ->
@@ -390,6 +408,9 @@ fun RegistrosListScreen(
                     onSuccess = { registroParaEditar = null },
                 )
             },
+            setoresCadastrados = setoresCustomizados,
+            categoriasDisponiveis = categoriasDisponiveis,
+            canManageSetores = canManageOtherAccounts,
         )
     }
 
@@ -603,29 +624,36 @@ fun RegistrosListScreen(
         )
     }
 
-    if (showSetoresSheet) {
+    if (showSetoresSheet && canManageOtherAccounts) {
         GerenciarSetoresBottomSheet(
             setoresCustomizados = setoresCustomizados,
             actionError = actionError,
-            loadError = setoresLoadError,
             onDismiss = {
                 viewModel.clearActionError()
                 showSetoresSheet = false
             },
             onAdicionarSetor = { nome, onDone ->
-                viewModel.cadastrarSetor(nome, onDone)
+                viewModel.cadastrarSetor(nome, emptyList(), onDone)
             },
             onEditarSetor = { id, novoNome, onDone ->
-                viewModel.atualizarSetor(id, novoNome, onDone)
+                viewModel.atualizarSetor(id, novoNome, null, onDone)
             },
             onExcluirSetor = { id ->
                 viewModel.excluirSetor(id)
             },
+            loadError = setoresLoadError,
             onRetryLoad = {
                 viewModel.recarregarSetores()
             },
             onClearActionError = {
                 viewModel.clearActionError()
+            },
+            categoriasDisponiveis = categoriasDisponiveis,
+            onAdicionarSetorComCategorias = { nome, cats, onDone ->
+                viewModel.cadastrarSetor(nome, cats, onDone)
+            },
+            onEditarSetorComCategorias = { id, novoNome, cats, onDone ->
+                viewModel.atualizarSetor(id, novoNome, cats, onDone)
             },
         )
     }
@@ -653,9 +681,32 @@ fun RegistrosListScreen(
         )
     }
 
+    val navBarBottomPadding = if (excludeBottomWindowInsetsForFloatingBar) {
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    } else {
+        0.dp
+    }
+
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = if (excludeBottomWindowInsetsForFloatingBar) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        } else {
+            WindowInsets.safeDrawing
+        },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .then(
+                        if (excludeBottomWindowInsetsForFloatingBar) {
+                            Modifier.navigationBarsPadding()
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(bottom = bottomOverlayPadding),
+            )
+        },
         topBar = {
             val visualizandoOutraConta = canManageOtherAccounts && selectedContaUserId != viewModel.currentUserId
             TopAppBar(
@@ -793,18 +844,21 @@ fun RegistrosListScreen(
                                     onAbrirProdutosClick()
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text("Gerenciar Setores") },
-                                leadingIcon = { Icon(Icons.Outlined.Domain, contentDescription = null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    viewModel.clearActionError()
-                                    if (setoresLoadError != null) {
-                                        viewModel.recarregarSetores()
-                                    }
-                                    showSetoresSheet = true
-                                },
-                            )
+                            if (canManageOtherAccounts) {
+                                DropdownMenuItem(
+                                    text = { Text("Gerenciar Setores") },
+                                    leadingIcon = { Icon(Icons.Outlined.Domain, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.clearActionError()
+                                        if (setoresLoadError != null) {
+                                            viewModel.recarregarSetores()
+                                        }
+                                        showSetoresSheet = true
+                                    },
+                                    modifier = Modifier.testTag("menu_gerenciar_setores"),
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Exportar consolidado (.xlsx)") },
                                 leadingIcon = { Icon(Icons.Outlined.TableChart, contentDescription = null) },
@@ -848,7 +902,16 @@ fun RegistrosListScreen(
                 text = { Text("Novo Registro", style = MaterialTheme.typography.labelLarge) },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("novo_registro_fab"),
+                modifier = Modifier
+                    .then(
+                        if (excludeBottomWindowInsetsForFloatingBar) {
+                            Modifier.navigationBarsPadding()
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(bottom = if (bottomOverlayPadding > 0.dp) 80.dp else 0.dp)
+                    .testTag("novo_registro_fab"),
             )
         },
     ) { innerPadding ->
@@ -940,13 +1003,36 @@ fun RegistrosListScreen(
                             )
                         }
 
+                        val diasAgrupados = remember(filtrados, periodoSelecionado) {
+                            if (periodoSelecionado == PeriodoVisualizacao.DIA) agruparPorDia(filtrados) else emptyList()
+                        }
+                        val semanasAgrupadas = remember(filtrados, periodoSelecionado) {
+                            if (periodoSelecionado == PeriodoVisualizacao.SEMANA) agruparPorSemana(filtrados) else emptyList()
+                        }
+                        val mesesAgrupados = remember(filtrados, periodoSelecionado) {
+                            if (periodoSelecionado == PeriodoVisualizacao.MES) agruparPorMes(filtrados) else emptyList()
+                        }
+                        val anosAgrupados = remember(filtrados, periodoSelecionado) {
+                            if (periodoSelecionado == PeriodoVisualizacao.ANO) {
+                                agruparPorAno(filtrados, incluirMesesVazios = true)
+                            } else {
+                                emptyList()
+                            }
+                        }
+
+                        val listBottomPadding = if (bottomOverlayPadding > 0.dp) {
+                            bottomOverlayPadding + 64.dp + navBarBottomPadding
+                        } else {
+                            96.dp
+                        }
+
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = 6.dp,
-                                bottom = 96.dp,
+                                bottom = listBottomPadding,
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -1187,8 +1273,7 @@ fun RegistrosListScreen(
                             } else {
                                 when (periodoSelecionado) {
                                     PeriodoVisualizacao.DIA -> {
-                                        val dias = agruparPorDia(filtrados)
-                                        dias.forEach { diaGrupo ->
+                                        diasAgrupados.forEach { diaGrupo ->
                                             item(key = "dia_header_${diaGrupo.dataIso}") {
                                                 Row(
                                                     modifier = Modifier
@@ -1250,14 +1335,13 @@ fun RegistrosListScreen(
                                     }
 
                                     PeriodoVisualizacao.SEMANA -> {
-                                        val semanas = agruparPorSemana(filtrados)
                                         items(
-                                            items = semanas,
+                                            items = semanasAgrupadas,
                                             key = { "sem_${it.weekInfo.key}" },
                                         ) { semana ->
                                             SemanaExpandableCard(
                                                 semana = semana,
-                                                initiallyExpanded = semanas.firstOrNull()?.weekInfo?.key == semana.weekInfo.key,
+                                                initiallyExpanded = semanasAgrupadas.firstOrNull()?.weekInfo?.key == semana.weekInfo.key,
                                                 showCreator = visualizandoOutraConta,
                                                 onExportarSemanaClick = {
                                                     abrirExportarConsolidado(
@@ -1280,14 +1364,13 @@ fun RegistrosListScreen(
                                     }
 
                                     PeriodoVisualizacao.MES -> {
-                                        val meses = agruparPorMes(filtrados)
                                         items(
-                                            items = meses,
+                                            items = mesesAgrupados,
                                             key = { "mes_${it.key}" },
                                         ) { mes ->
                                             MesExpandableCard(
                                                 mes = mes,
-                                                initiallyExpanded = meses.firstOrNull()?.key == mes.key,
+                                                initiallyExpanded = mesesAgrupados.firstOrNull()?.key == mes.key,
                                                 showCreator = visualizandoOutraConta,
                                                 onExportarMesClick = {
                                                     abrirExportarConsolidado(
@@ -1310,14 +1393,13 @@ fun RegistrosListScreen(
                                     }
 
                                     PeriodoVisualizacao.ANO -> {
-                                        val anos = agruparPorAno(filtrados, incluirMesesVazios = true)
                                         items(
-                                            items = anos,
+                                            items = anosAgrupados,
                                             key = { "ano_${it.year}" },
                                         ) { ano ->
                                             AnoExpandableCard(
                                                 ano = ano,
-                                                initiallyExpanded = anos.firstOrNull()?.year == ano.year,
+                                                initiallyExpanded = anosAgrupados.firstOrNull()?.year == ano.year,
                                                 showCreator = visualizandoOutraConta,
                                                 onFocarMesClick = { y, m -> viewModel.focarMesEspecifico(y, m) },
                                                 onAbrirRegistro = onAbrirRegistroClick,
@@ -1761,6 +1843,9 @@ fun GerenciarSetoresBottomSheet(
     loadError: String? = null,
     onRetryLoad: () -> Unit = {},
     onClearActionError: () -> Unit = {},
+    categoriasDisponiveis: List<CategoriaItem> = TurnoLogDefaults.categoriasPadrao,
+    onAdicionarSetorComCategorias: ((String, List<String>, () -> Unit) -> Unit)? = null,
+    onEditarSetorComCategorias: ((String, String, List<String>, () -> Unit) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -1777,10 +1862,14 @@ fun GerenciarSetoresBottomSheet(
             loadError = loadError,
             onRetryLoad = onRetryLoad,
             onClearActionError = onClearActionError,
+            categoriasDisponiveis = categoriasDisponiveis,
+            onAdicionarSetorComCategorias = onAdicionarSetorComCategorias,
+            onEditarSetorComCategorias = onEditarSetorComCategorias,
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GerenciarSetoresContent(
     setores: List<SetorCadastrado>,
@@ -1791,10 +1880,15 @@ fun GerenciarSetoresContent(
     loadError: String? = null,
     onRetryLoad: () -> Unit = {},
     onClearActionError: () -> Unit = {},
+    categoriasDisponiveis: List<CategoriaItem> = TurnoLogDefaults.categoriasPadrao,
+    onAdicionarSetorComCategorias: ((String, List<String>, () -> Unit) -> Unit)? = null,
+    onEditarSetorComCategorias: ((String, String, List<String>, () -> Unit) -> Unit)? = null,
 ) {
     var novoSetorNome by remember { mutableStateOf("") }
+    var novasCategoriasPermitidas by remember { mutableStateOf<List<String>>(emptyList()) }
     var setorParaEditar by remember { mutableStateOf<SetorCadastrado?>(null) }
     var editarSetorNome by remember { mutableStateOf("") }
+    var editarCategoriasPermitidas by remember { mutableStateOf<List<String>>(emptyList()) }
     var setorParaExcluir by remember { mutableStateOf<SetorCadastrado?>(null) }
 
     if (setorParaEditar != null) {
@@ -1803,26 +1897,61 @@ fun GerenciarSetoresContent(
             onDismissRequest = { setorParaEditar = null },
             title = { Text("Editar setor") },
             text = {
-                OutlinedTextField(
-                    value = editarSetorNome,
-                    onValueChange = {
-                        editarSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
-                    },
-                    label = { Text("Nome do setor") },
-                    supportingText = {
-                        Text("${editarSetorNome.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
-                    },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("editar_setor_input"),
-                )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = editarSetorNome,
+                        onValueChange = {
+                            editarSetorNome = it.take(TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH)
+                        },
+                        label = { Text("Nome do setor") },
+                        supportingText = {
+                            Text("${editarSetorNome.length}/${TurnoLogLimits.MAX_SETOR_CADASTRADO_LENGTH}")
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("editar_setor_input"),
+                    )
+                    if (categoriasDisponiveis.isNotEmpty()) {
+                        Text(
+                            text = "Categorias aceitas no registro (vazio = todas)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            categoriasDisponiveis.forEach { cat ->
+                                val selected = cat.id in editarCategoriasPermitidas
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        editarCategoriasPermitidas = if (selected) {
+                                            editarCategoriasPermitidas - cat.id
+                                        } else {
+                                            editarCategoriasPermitidas + cat.id
+                                        }
+                                    },
+                                    label = { Text(cat.nome) },
+                                    modifier = Modifier.testTag("editar_setor_categoria_${cat.id}"),
+                                )
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onEditarSetor(target.id, editarSetorNome) {
-                            setorParaEditar = null
+                        val onDone = { setorParaEditar = null }
+                        if (onEditarSetorComCategorias != null) {
+                            onEditarSetorComCategorias(target.id, editarSetorNome, editarCategoriasPermitidas, onDone)
+                        } else {
+                            onEditarSetor(target.id, editarSetorNome, onDone)
                         }
                     },
                     enabled = editarSetorNome.trim().length >= TurnoLogLimits.MIN_SETOR_CADASTRADO_LENGTH,
@@ -1883,7 +2012,7 @@ fun GerenciarSetoresContent(
                 style = MaterialTheme.typography.titleLarge,
             )
             Text(
-                text = "Adicione, edite ou remova setores compartilhados entre as contas.",
+                text = "Adicione, edite ou configure quais categorias cada setor aceita no registro diário.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1912,8 +2041,14 @@ fun GerenciarSetoresContent(
             val addButton: @Composable (Modifier) -> Unit = { btnModifier ->
                 OutlinedButton(
                     onClick = {
-                        onAdicionarSetor(novoSetorNome) {
+                        val onDone = {
                             novoSetorNome = ""
+                            novasCategoriasPermitidas = emptyList()
+                        }
+                        if (onAdicionarSetorComCategorias != null) {
+                            onAdicionarSetorComCategorias(novoSetorNome, novasCategoriasPermitidas, onDone)
+                        } else {
+                            onAdicionarSetor(novoSetorNome, onDone)
                         }
                     },
                     modifier = btnModifier
@@ -1940,6 +2075,36 @@ fun GerenciarSetoresContent(
                 ) {
                     setorInput(Modifier.weight(1f))
                     addButton(Modifier)
+                }
+            }
+        }
+
+        if (categoriasDisponiveis.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Categorias permitidas neste setor (vazio = todas)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    categoriasDisponiveis.forEach { cat ->
+                        val selected = cat.id in novasCategoriasPermitidas
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                novasCategoriasPermitidas = if (selected) {
+                                    novasCategoriasPermitidas - cat.id
+                                } else {
+                                    novasCategoriasPermitidas + cat.id
+                                }
+                            },
+                            label = { Text(cat.nome) },
+                            modifier = Modifier.testTag("novo_setor_categoria_${cat.id}"),
+                        )
+                    }
                 }
             }
         }
@@ -1994,6 +2159,10 @@ fun GerenciarSetoresContent(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 setores.forEach { setor ->
+                    val permitidasResumo = formatarNomesCategoriasPermitidas(
+                        resolverCategoriasPermitidasDoSetor(setor.nome, setores),
+                        categoriasDisponiveis,
+                    )
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(10.dp),
@@ -2005,21 +2174,36 @@ fun GerenciarSetoresContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = setor.nome,
-                                style = MaterialTheme.typography.bodyLarge,
+                            Column(
                                 modifier = Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = setor.nome,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Aceita: $permitidasResumo",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
                                         editarSetorNome = setor.nome
+                                        editarCategoriasPermitidas = resolverCategoriasPermitidasDoSetor(
+                                            setor.nome,
+                                            setores,
+                                        )
                                         setorParaEditar = setor
                                     },
                                     modifier = Modifier.testTag("editar_setor_${setor.id}"),

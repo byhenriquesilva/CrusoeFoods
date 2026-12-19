@@ -14,6 +14,11 @@ data class RegistroDiario(
     val setor: String = "",
     val criadoPorNome: String = "",
     val criadoPorEmail: String = "",
+    val excluido: Boolean = false,
+    val excluidoEm: Timestamp? = null,
+    val excluidoPorUid: String = "",
+    val excluidoPorNome: String = "",
+    val excluidoPorEmail: String = "",
     @ServerTimestamp val criadoEm: Timestamp? = null,
     @ServerTimestamp val atualizadoEm: Timestamp? = null,
 ) {

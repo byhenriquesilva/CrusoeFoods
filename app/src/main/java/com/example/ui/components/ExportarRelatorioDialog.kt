@@ -19,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.AlertDialog
@@ -107,7 +106,7 @@ fun ExportarRelatorioDialog(
                 when (exportState) {
                     ExportUiState.Idle -> {
                         Text(
-                            text = "Escolha o formato do arquivo para salvar todos os movimentos deste dia no celular:",
+                            text = "Exporte todos os movimentos deste dia em planilha Excel (.xlsx) salva no celular:",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -118,14 +117,6 @@ fun ExportarRelatorioDialog(
                             accentColor = Color(0xFF047857),
                             onClick = { onSelectFormat(ExportFormat.EXCEL) },
                             modifier = Modifier.testTag("exportar_excel_button"),
-                        )
-                        ExportFormatOptionCard(
-                            title = ExportFormat.WORD.label,
-                            subtitle = ExportFormat.WORD.description,
-                            icon = Icons.Outlined.Description,
-                            accentColor = MaterialTheme.colorScheme.primary,
-                            onClick = { onSelectFormat(ExportFormat.WORD) },
-                            modifier = Modifier.testTag("exportar_word_button"),
                         )
                     }
 
@@ -226,7 +217,7 @@ fun ExportarRelatorioDialog(
                             onClick = onRetryReset,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Escolher outro formato")
+                            Text("Tentar novamente")
                         }
                     }
                 }

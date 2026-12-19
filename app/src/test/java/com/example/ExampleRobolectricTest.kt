@@ -12,7 +12,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -34,9 +37,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CaixaEstoque
 import com.example.data.model.CargoPermissao
+import com.example.data.model.CategoriaItem
 import com.example.data.model.ContaConectadaResumo
 import com.example.data.model.Movimentacao
 import com.example.data.model.PalletDetails
@@ -44,10 +50,13 @@ import com.example.data.model.PeriodoVisualizacao
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
+import com.example.data.model.RuaEstoque
 import com.example.data.model.SetorCadastrado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
 import com.example.data.model.TurnoLogLimits
+import com.example.data.model.agruparCaixasPorSku
+import com.example.data.model.construirRuaEstoqueResumo
 import com.example.data.repository.TurnoLogRepository
 import com.example.data.scanner.ParsedGs1Barcode
 import com.example.data.scanner.decodeBitmapResultFromUri
@@ -90,8 +99,10 @@ import com.example.ui.components.diagnosticarAssinaturaApk
 import com.example.ui.components.instalarApkLocal
 import com.example.ui.components.verificaAssinaturaApk
 import com.example.ui.screens.ContasConectadasContent
+import com.example.ui.screens.GerenciarCategoriasContent
 import com.example.ui.screens.GerenciarSetoresContent
 import com.example.ui.screens.ProdutoDetalheSheet
+import com.example.ui.screens.ProdutoFormSheet
 import com.example.ui.theme.TurnoLogTheme
 import com.example.ui.viewmodel.TurnoLogViewModel
 import com.google.firebase.FirebaseApp
@@ -1818,8 +1829,8 @@ class ExampleRobolectricTest {
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("setores_load_error_card").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("recarregar_setores_button").performClick()
+        composeTestRule.onNodeWithTag("setores_load_error_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recarregar_setores_button").performScrollTo().performClick()
         assertTrue(retried)
     }
 
@@ -2861,7 +2872,701 @@ class ExampleRobolectricTest {
         assertTrue(reviewBounds.bottom <= rootBounds.bottom + 1f)
         assertTrue(captureBounds.height >= 48f)
     }
+
+    @Test
+    fun adaptiveMainNavigationShell_telaCompactaExibeFloatingPillENavegaParaTelasEmConstrucao() {
+        RuntimeEnvironment.setQualifiers("w390dp-h844dp")
+        var selectedTab by mutableStateOf(com.example.ui.components.AppNavTab.REGISTROS)
+        var capturedBottomPadding = 0.dp
+        var capturedRailFlag = true
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.AdaptiveMainNavigationShell(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                ) { useNavigationRail, bottomOverlayPadding ->
+                    capturedRailFlag = useNavigationRail
+                    capturedBottomPadding = bottomOverlayPadding
+                    when (selectedTab) {
+                        com.example.ui.components.AppNavTab.REGISTROS -> {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier.testTag("conteudo_registros_mock"),
+                            ) {
+                                androidx.compose.material3.Text("Conteúdo Registros")
+                            }
+                        }
+
+                        com.example.ui.components.AppNavTab.CAIXAS,
+                        com.example.ui.components.AppNavTab.ROTULOS,
+                        com.example.ui.components.AppNavTab.INSUMOS -> {
+                            com.example.ui.screens.EmConstrucaoScreen(
+                                tab = selectedTab,
+                                bottomOverlayPadding = bottomOverlayPadding,
+                                excludeBottomWindowInsets = !useNavigationRail,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        assertEquals(false, capturedRailFlag)
+        assertEquals(com.example.ui.components.FLOATING_PILL_LIST_BOTTOM_PADDING, capturedBottomPadding)
+
+        composeTestRule.onNodeWithTag("floating_pill_navigation_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("adaptive_navigation_rail").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("conteudo_registros_mock").assertIsDisplayed()
+
+        // Os 4 itens na pílula exibem apenas ícones (sem texto visível) e respeitam >= 48.dp de toque
+        composeTestRule.onNodeWithText("Registros").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Caixas").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Rótulos").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Insumos").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("nav_pill_item_registros")
+            .assertIsDisplayed()
+            .assertIsSelected()
+        composeTestRule.onNodeWithTag("nav_pill_item_caixas")
+            .assertIsDisplayed()
+            .assertIsNotSelected()
+        composeTestRule.onNodeWithTag("nav_pill_item_rotulos").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_pill_item_insumos").assertIsDisplayed()
+
+        val caixasBounds = composeTestRule.onNodeWithTag("nav_pill_item_caixas")
+            .fetchSemanticsNode()
+            .boundsInRoot
+        assertTrue(caixasBounds.width >= 48f)
+        assertTrue(caixasBounds.height >= 48f)
+
+        // Navega para Caixas via contentDescription acessível
+        composeTestRule.onNodeWithContentDescription("Caixas").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.ui.components.AppNavTab.CAIXAS, selectedTab)
+        composeTestRule.onNodeWithTag("nav_pill_item_caixas").assertIsSelected()
+        composeTestRule.onNodeWithTag("nav_pill_item_registros").assertIsNotSelected()
+        composeTestRule.onNodeWithTag("em_construcao_screen_caixas").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Em construção").assertIsDisplayed()
+
+        // Navega para Rótulos e Insumos
+        composeTestRule.onNodeWithContentDescription("Rótulos").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(com.example.ui.components.AppNavTab.ROTULOS, selectedTab)
+        composeTestRule.onNodeWithTag("em_construcao_screen_rotulos").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Em construção").assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Insumos").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(com.example.ui.components.AppNavTab.INSUMOS, selectedTab)
+        composeTestRule.onNodeWithTag("em_construcao_screen_insumos").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Em construção").assertIsDisplayed()
+    }
+
+    @Test
+    fun adaptiveMainNavigationShell_telaLargaUsaNavigationRailLateralSemBarraInferior() {
+        RuntimeEnvironment.setQualifiers("w840dp-h800dp")
+        var selectedTab by mutableStateOf(com.example.ui.components.AppNavTab.REGISTROS)
+        var capturedBottomPadding = 999.dp
+        var capturedRailFlag = false
+
+        composeTestRule.setContent {
+            TurnoLogTheme(darkTheme = true) {
+                com.example.ui.components.AdaptiveMainNavigationShell(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                ) { useNavigationRail, bottomOverlayPadding ->
+                    capturedRailFlag = useNavigationRail
+                    capturedBottomPadding = bottomOverlayPadding
+                    if (selectedTab != com.example.ui.components.AppNavTab.REGISTROS) {
+                        com.example.ui.screens.EmConstrucaoScreen(
+                            tab = selectedTab,
+                            bottomOverlayPadding = bottomOverlayPadding,
+                            excludeBottomWindowInsets = !useNavigationRail,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        assertTrue(capturedRailFlag)
+        assertEquals(0.dp, capturedBottomPadding)
+        composeTestRule.onNodeWithTag("adaptive_navigation_rail").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("floating_pill_navigation_bar").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("nav_rail_item_caixas").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(com.example.ui.components.AppNavTab.CAIXAS, selectedTab)
+        composeTestRule.onNodeWithTag("em_construcao_screen_caixas").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Em construção").assertIsDisplayed()
+    }
+
+    @Test
+    fun smoothTabTransitionHost_preservaComposicaoEEstadoDeRegistrosAoAlternarAbas() {
+        RuntimeEnvironment.setQualifiers("w390dp-h844dp")
+        var selectedTab by mutableStateOf(com.example.ui.components.AppNavTab.REGISTROS)
+        var registrosInitCount = 0
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.AdaptiveMainNavigationShell(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                ) { useNavigationRail, bottomOverlayPadding ->
+                    com.example.ui.components.SmoothTabTransitionHost(
+                        selectedTab = selectedTab,
+                        registrosContent = {
+                            val contadorPreservado = androidx.compose.runtime.remember {
+                                registrosInitCount += 1
+                                mutableIntStateOf(42)
+                            }
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier.testTag("registros_keep_alive_box"),
+                            ) {
+                                androidx.compose.material3.Button(
+                                    onClick = { contadorPreservado.intValue += 1 },
+                                ) {
+                                    androidx.compose.material3.Text("Contador ${contadorPreservado.intValue}")
+                                }
+                            }
+                        },
+                        placeholderContent = { tab ->
+                            com.example.ui.screens.EmConstrucaoScreen(
+                                tab = tab,
+                                bottomOverlayPadding = bottomOverlayPadding,
+                                excludeBottomWindowInsets = !useNavigationRail,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        assertEquals(1, registrosInitCount)
+        composeTestRule.onNodeWithText("Contador 42").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Contador 43").assertIsDisplayed()
+
+        // Alterna para Caixas e Rótulos
+        composeTestRule.onNodeWithContentDescription("Caixas").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("em_construcao_screen_caixas").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Contador 43").assertIsNotDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Rótulos").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("em_construcao_screen_rotulos").assertIsDisplayed()
+
+        // Volta para Registros -> não recria composição e mantém exatamente o mesmo estado (43)
+        composeTestRule.onNodeWithContentDescription("Registros").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, registrosInitCount)
+        composeTestRule.onNodeWithText("Contador 43").assertIsDisplayed()
+    }
+
+    @Test
+    fun caixaSkuAgrupadoCard_expandePaletesEAcionaAcoesComAlvoAcessivel() {
+        var viewedId: String? = null
+        var duplicatedId: String? = null
+        var editedId: String? = null
+        var deletedId: String? = null
+
+        val entradas = listOf(
+            CaixaEstoque(
+                id = "cx_1",
+                ruaId = "rua_1",
+                sku = "2600040",
+                descricao = "Caixa Papelão 170g",
+                lote = "L06-100",
+                quantidade = 600L,
+                numeroPaletes = 1L,
+            ),
+        )
+        val grupo = agruparCaixasPorSku(entradas).first()
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.CaixaSkuAgrupadoCard(
+                    skuGrupo = grupo,
+                    onViewEntrada = { viewedId = it.id },
+                    onDuplicateEntrada = { duplicatedId = it.id },
+                    onEditEntrada = { editedId = it.id },
+                    onDeleteEntrada = { deletedId = it.id },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("caixa_sku_card_2600040").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        val dupTouchBounds = composeTestRule.onNodeWithTag("duplicar_caixa_cx_1").assertIsDisplayed().fetchSemanticsNode().touchBoundsInRoot
+        assertTrue(dupTouchBounds.width >= 48f)
+        assertTrue(dupTouchBounds.height >= 48f)
+
+        composeTestRule.onNodeWithTag("duplicar_caixa_cx_1").performClick()
+        assertEquals("cx_1", duplicatedId)
+
+        composeTestRule.onNodeWithTag("editar_caixa_cx_1").performClick()
+        assertEquals("cx_1", editedId)
+
+        composeTestRule.onNodeWithTag("excluir_caixa_cx_1").performClick()
+        assertEquals("cx_1", deletedId)
+
+        composeTestRule.onNodeWithTag("caixa_entrada_cx_1").performClick()
+        assertEquals("cx_1", viewedId)
+    }
+
+    @Test
+    fun caixaEstoqueFormBody_e_ruaFormBody_validamEEnviamUmPaletePorEntrada() {
+        var submittedRuaNome: String? = null
+        var submittedCaixaArgs: Triple<String, String, Long>? = null
+        var submittedPaletes: Long? = null
+
+        val rua1 = construirRuaEstoqueResumo(
+            RuaEstoque(id = "rua_1", nome = "Rua A"),
+            emptyList(),
+        )
+        val rua2 = construirRuaEstoqueResumo(
+            RuaEstoque(id = "rua_2", nome = "Rua B"),
+            emptyList(),
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                Column {
+                    com.example.ui.components.RuaFormBody(
+                        isSubmitting = false,
+                        serverError = null,
+                        onSubmit = { nome, _ -> submittedRuaNome = nome },
+                    )
+                    com.example.ui.components.CaixaEstoqueFormBody(
+                        ruasDisponiveis = listOf(rua1, rua2),
+                        catalogoProdutos = listOf(
+                            ProdutoCatalogo(id = "p1", sku = "2600040", nomeItem = "Caixa Papelão 170g")
+                        ),
+                        isSubmitting = false,
+                        serverError = null,
+                        onSubmit = { ruaId, sku, _, _, qtd, paletes, _, _ ->
+                            submittedCaixaArgs = Triple(ruaId, sku, qtd)
+                            submittedPaletes = paletes
+                        },
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_rua_nome").performScrollTo().performTextInput("Rua Norte")
+        composeTestRule.onNodeWithTag("salvar_rua_button").performScrollTo().performClick()
+        assertEquals("Rua Norte", submittedRuaNome)
+
+        composeTestRule.onNodeWithTag("chip_rua_rua_2").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("input_caixa_sku").performScrollTo().performTextInput("2600040")
+        composeTestRule.onNodeWithTag("sugestao_produto_2600040").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("input_caixa_quantidade").performScrollTo().performTextInput("450")
+        composeTestRule.onNodeWithTag("salvar_caixa_button").performScrollTo().performClick()
+
+        assertEquals(Triple("rua_2", "2600040", 450L), submittedCaixaArgs)
+        assertEquals(1L, submittedPaletes)
+    }
+
+    @Test
+    fun movimentacaoFormBody_saidaExibeEstoqueDeCaixasERuaParaBaixa() {
+        var selectedRua: String? = null
+        val ruaResumo = construirRuaEstoqueResumo(
+            rua = RuaEstoque(id = "rua_a", nome = "Rua A"),
+            caixas = listOf(
+                CaixaEstoque(
+                    id = "c1",
+                    ruaId = "rua_a",
+                    sku = "2600040",
+                    descricao = "Caixa Papelão 170g",
+                    quantidade = 900L,
+                    numeroPaletes = 1L,
+                )
+            ),
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoFormBody(
+                    tipo = TipoMovimentacao.SAIDA,
+                    catalogoProdutos = emptyList(),
+                    lotesExistentes = emptyList(),
+                    estoqueCaixasPorSku = mapOf("2600040" to 900L),
+                    ruasDisponiveis = listOf(ruaResumo),
+                    preferredRuaId = selectedRua,
+                    onPreferredRuaIdChange = { selectedRua = it },
+                    isSubmitting = false,
+                    serverError = null,
+                    onSubmit = { _, _, _, _, _, _, _ -> },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_sku").performTextInput("2600040")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("estoque_caixas_info_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chip_rua_baixa_rua_a").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals("rua_a", selectedRua)
+    }
+
+    @Test
+    fun smoothTabTransitionHost_mantemRegistrosECaixasVivosAoAlternarAbas() {
+        RuntimeEnvironment.setQualifiers("w390dp-h844dp")
+        var selectedTab by mutableStateOf(com.example.ui.components.AppNavTab.REGISTROS)
+        var caixasInitCount = 0
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.AdaptiveMainNavigationShell(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                ) { useNavigationRail, bottomOverlayPadding ->
+                    com.example.ui.components.SmoothTabTransitionHost(
+                        selectedTab = selectedTab,
+                        registrosContent = {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier.testTag("slot_registros_dedicado"),
+                            ) {
+                                androidx.compose.material3.Text("Tela Registros")
+                            }
+                        },
+                        caixasContent = {
+                            val contadorCaixas = androidx.compose.runtime.remember {
+                                caixasInitCount += 1
+                                mutableIntStateOf(7)
+                            }
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier.testTag("slot_caixas_dedicado"),
+                            ) {
+                                androidx.compose.material3.Button(
+                                    onClick = { contadorCaixas.intValue += 1 },
+                                ) {
+                                    androidx.compose.material3.Text("Caixas ${contadorCaixas.intValue}")
+                                }
+                            }
+                        },
+                        placeholderContent = { tab ->
+                            com.example.ui.screens.EmConstrucaoScreen(
+                                tab = tab,
+                                bottomOverlayPadding = bottomOverlayPadding,
+                                excludeBottomWindowInsets = !useNavigationRail,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Caixas").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, caixasInitCount)
+        composeTestRule.onNodeWithText("Caixas 7").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Caixas 8").assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Registros").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Tela Registros").assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Caixas").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, caixasInitCount)
+        composeTestRule.onNodeWithText("Caixas 8").assertIsDisplayed()
+    }
+
+    @Test
+    fun caixaEstoqueFormBody_quantidadeDePaletesDuplicaEnvioEAtualizaPrevia() {
+        var submittedPaletes: Long? = null
+        var submittedQuantidade: Long? = null
+        val rua1 = construirRuaEstoqueResumo(
+            RuaEstoque(id = "rua_1", nome = "Rua A"),
+            emptyList(),
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                com.example.ui.components.CaixaEstoqueFormBody(
+                    ruaFixaId = "rua_1",
+                    ruaFixaNome = "Rua A",
+                    ruasDisponiveis = listOf(rua1),
+                    catalogoProdutos = emptyList(),
+                    isSubmitting = false,
+                    serverError = null,
+                    onSubmit = { _, _, _, _, qtd, paletes, _, _ ->
+                        submittedQuantidade = qtd
+                        submittedPaletes = paletes
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        val minusTouchBounds = composeTestRule.onNodeWithTag("diminuir_paletes_button").performScrollTo().fetchSemanticsNode().touchBoundsInRoot
+        assertTrue(minusTouchBounds.width >= 48f && minusTouchBounds.height >= 48f)
+        val plusTouchBounds = composeTestRule.onNodeWithTag("aumentar_paletes_button").performScrollTo().fetchSemanticsNode().touchBoundsInRoot
+        assertTrue(plusTouchBounds.width >= 48f && plusTouchBounds.height >= 48f)
+
+        composeTestRule.onNodeWithTag("input_caixa_sku").performScrollTo().performTextInput("2600040")
+        composeTestRule.onNodeWithTag("input_caixa_descricao").performScrollTo().performTextInput("Caixa Papelão 170g")
+        composeTestRule.onNodeWithTag("input_caixa_quantidade").performScrollTo().performTextInput("500")
+        composeTestRule.onNodeWithTag("aumentar_paletes_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("caixa_paletes_preview").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Serão registrados 2 paletes duplicados na rua (500 un × 2 = 1.000 un).").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("salvar_caixa_button").performScrollTo().performClick()
+
+        assertEquals(500L, submittedQuantidade)
+        assertEquals(2L, submittedPaletes)
+    }
+
+    @Test
+    fun produtoFormSheet_exibeCategoriaApenasParaAdminEDev() {
+        var adminMode by mutableStateOf(true)
+        var capturedCatId: String? = null
+        var capturedCatNome: String? = null
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                ProdutoFormSheet(
+                    produtoExistente = null,
+                    categoriasDisponiveis = TurnoLogDefaults.categoriasPadrao,
+                    isAdmin = adminMode,
+                    isSubmitting = false,
+                    serverError = null,
+                    onDismiss = {},
+                    onSubmit = { _, _, catId, catNome ->
+                        capturedCatId = catId
+                        capturedCatNome = catNome
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("produto_categoria_section").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("produto_categoria_chip_${TurnoLogDefaults.CAT_CAIXAS_ID}")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.onNodeWithTag("produto_sku_input").performScrollTo().performTextInput("2600040")
+        composeTestRule.onNodeWithTag("produto_nome_input").performScrollTo().performTextInput("Caixa Sardinha")
+        composeTestRule.onNodeWithTag("salvar_produto_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(TurnoLogDefaults.CAT_CAIXAS_ID, capturedCatId)
+        assertEquals("Caixas", capturedCatNome)
+
+        adminMode = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("produto_categoria_section").assertDoesNotExist()
+    }
+
+    @Test
+    fun gerenciarCategoriasContent_permiteCriarEditarEExcluirCategorias() {
+        var addedName: String? = null
+        var addedContaCaixa: Boolean? = null
+        var editedId: String? = null
+        var editedName: String? = null
+        var editedContaCaixa: Boolean? = null
+        var deletedId: String? = null
+
+        val categorias = listOf(
+            CategoriaItem(id = "cat_embalagem", nome = "Embalagens", contaEstoqueCaixas = true),
+        )
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                GerenciarCategoriasContent(
+                    categorias = categorias,
+                    actionError = null,
+                    onAdicionarCategoria = { nome, contaCaixas, onDone ->
+                        addedName = nome
+                        addedContaCaixa = contaCaixas
+                        onDone()
+                    },
+                    onEditarCategoria = { id, novoNome, contaCaixas, onDone ->
+                        editedId = id
+                        editedName = novoNome
+                        editedContaCaixa = contaCaixas
+                        onDone()
+                    },
+                    onExcluirCategoria = { id ->
+                        deletedId = id
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nova_categoria_input").performScrollTo().performTextInput("Bandejas")
+        composeTestRule.onNodeWithTag("nova_categoria_caixas_switch").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("adicionar_categoria_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Bandejas", addedName)
+        assertEquals(true, addedContaCaixa)
+
+        composeTestRule.onNodeWithTag("editar_categoria_cat_embalagem").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("editar_categoria_input").performTextClearance()
+        composeTestRule.onNodeWithTag("editar_categoria_input").performTextInput("Caixas Mestre")
+        composeTestRule.onNodeWithTag("editar_categoria_caixas_switch").performClick()
+        composeTestRule.onNodeWithTag("salvar_editar_categoria_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("cat_embalagem", editedId)
+        assertEquals("Caixas Mestre", editedName)
+        assertEquals(false, editedContaCaixa)
+
+        composeTestRule.onNodeWithTag("excluir_categoria_cat_embalagem").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirmar_excluir_categoria_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("cat_embalagem", deletedId)
+    }
+
+    @Test
+    fun gerenciarSetoresContent_selecionaCategoriasPermitidasAoCriarSetor() {
+        var addedSetorNome: String? = null
+        var addedCategoriasPermitidas: List<String>? = null
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                GerenciarSetoresContent(
+                    setores = emptyList(),
+                    actionError = null,
+                    onAdicionarSetor = { _, _ -> },
+                    onEditarSetor = { _, _, _ -> },
+                    onExcluirSetor = {},
+                    categoriasDisponiveis = TurnoLogDefaults.categoriasPadrao,
+                    onAdicionarSetorComCategorias = { nome, cats, onDone ->
+                        addedSetorNome = nome
+                        addedCategoriasPermitidas = cats
+                        onDone()
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("novo_setor_input").performScrollTo().performTextInput("Prensa Sul")
+        composeTestRule.onNodeWithTag("novo_setor_categoria_${TurnoLogDefaults.CAT_LATAS_ID}")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.onNodeWithTag("novo_setor_categoria_${TurnoLogDefaults.CAT_TAMPAS_ID}")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.onNodeWithTag("adicionar_setor_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Prensa Sul", addedSetorNome)
+        assertEquals(
+            listOf(TurnoLogDefaults.CAT_LATAS_ID, TurnoLogDefaults.CAT_TAMPAS_ID),
+            addedCategoriasPermitidas,
+        )
+    }
+
+    @Test
+    fun movimentacaoFormBody_bloqueiaSetorIncompativel_confirmaSaidaSemEstoque_eEscolheRuaNoRetorno() {
+        val catalogo = listOf(
+            ProdutoCatalogo(
+                id = "p_caixa",
+                sku = "2001",
+                nomeItem = "Caixa Sardinha 170g",
+                categoriaId = TurnoLogDefaults.CAT_CAIXAS_ID,
+                categoriaNome = "Caixas",
+            ),
+            ProdutoCatalogo(
+                id = "p_lata",
+                sku = "1001",
+                nomeItem = "Lata 170g",
+                categoriaId = TurnoLogDefaults.CAT_LATAS_ID,
+                categoriaNome = "Latas",
+            ),
+        )
+        val ruaA = construirRuaEstoqueResumo(RuaEstoque(id = "rua_a", nome = "Rua A"), emptyList())
+        var setorAtual by mutableStateOf("Despaletização")
+        var tipoAtual by mutableStateOf(TipoMovimentacao.SAIDA)
+        var preferredRua by mutableStateOf<String?>(null)
+        var submittedCount = 0
+
+        composeTestRule.setContent {
+            TurnoLogTheme {
+                MovimentacaoFormBody(
+                    tipo = tipoAtual,
+                    catalogoProdutos = catalogo,
+                    lotesExistentes = emptyList(),
+                    estoqueCaixasPorSku = emptyMap(),
+                    ruasDisponiveis = listOf(ruaA),
+                    preferredRuaId = preferredRua,
+                    onPreferredRuaIdChange = { preferredRua = it },
+                    isSubmitting = false,
+                    serverError = null,
+                    onSubmit = { _, _, _, _, _, _, _ -> submittedCount += 1 },
+                    setorDoRegistro = setorAtual,
+                    setoresCadastrados = emptyList(),
+                    categoriasDisponiveis = TurnoLogDefaults.categoriasPadrao,
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // 1. Setor Despaletização exibe banner e bloqueia item de Caixas
+        composeTestRule.onNodeWithTag("setor_categorias_permitidas_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_sku").performTextInput("2001")
+        composeTestRule.onNodeWithTag("input_descricao").performTextInput("Caixa Sardinha 170g")
+        composeTestRule.onNodeWithTag("input_quantidade").performTextInput("10")
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, submittedCount)
+        composeTestRule.onNodeWithText(
+            "O setor \"Despaletização\" aceita apenas: Latas, Tampas. O item pertence à categoria \"Caixas\".",
+        ).performScrollTo().assertIsDisplayed()
+
+        // 2. Item de Latas em Despaletização NÃO mostra card de estoque de Caixas
+        composeTestRule.onNodeWithTag("input_sku").performScrollTo().performTextClearance()
+        composeTestRule.onNodeWithTag("input_sku").performTextInput("1001")
+        composeTestRule.onNodeWithTag("input_descricao").performScrollTo().performTextClearance()
+        composeTestRule.onNodeWithTag("input_descricao").performTextInput("Lata 170g")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("estoque_caixas_info_card").assertDoesNotExist()
+
+        // 3. Encaixotamento + Caixa com 0 estoque exibe aviso e pede confirmação antes de salvar
+        setorAtual = "Encaixotamento"
+        composeTestRule.onNodeWithTag("input_sku").performScrollTo().performTextClearance()
+        composeTestRule.onNodeWithTag("input_sku").performTextInput("2001")
+        composeTestRule.onNodeWithTag("input_descricao").performScrollTo().performTextClearance()
+        composeTestRule.onNodeWithTag("input_descricao").performTextInput("Caixa Sardinha 170g")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("estoque_caixas_info_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("salvar_movimentacao_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirmar_saida_sem_estoque_dialog").assertIsDisplayed()
+        assertEquals(0, submittedCount)
+        composeTestRule.onNodeWithTag("confirmar_lancar_sem_estoque_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, submittedCount)
+
+        // 4. Modo RETORNO exibe seletor de rua de destino para caixas
+        tipoAtual = TipoMovimentacao.RETORNO
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("retorno_caixas_rua_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chip_rua_retorno_rua_a").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("rua_a", preferredRua)
+    }
 }
+
 
 
 

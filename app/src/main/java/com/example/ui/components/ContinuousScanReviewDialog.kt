@@ -48,6 +48,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,10 +78,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.example.data.model.CategoriaItem
+import com.example.data.model.DestinoSaida
 import com.example.data.model.PalletDetails
 import com.example.data.model.ProdutoCatalogo
+import com.example.data.model.RuaEstoqueResumo
+import com.example.data.model.SetorCadastrado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TurnoLogDefaults
+import com.example.data.model.isItemCategoriaCaixa
+import com.example.data.model.validarProdutoNoSetor
 import com.example.data.scanner.ContinuousScanItem
 import com.example.data.scanner.ScanQueueStatus
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -109,12 +116,47 @@ fun ContinuousScanReviewDialog(
     onConfirmAll: () -> Unit,
     onRetryItem: ((localId: String) -> Unit)? = null,
     useWindowDialog: Boolean = true,
+    setorDoRegistro: String = "",
+    setoresCadastrados: List<SetorCadastrado> = emptyList(),
+    categoriasDisponiveis: List<CategoriaItem> = TurnoLogDefaults.categoriasPadrao,
+    ruasDisponiveis: List<RuaEstoqueResumo> = emptyList(),
+    estoqueCaixasPorSku: Map<String, Long> = emptyMap(),
+    onUpdateRetornoRua: (localId: String, ruaId: String) -> Unit = { _, _ -> },
+    onUpdateDestinoSaida: (localId: String, destino: DestinoSaida) -> Unit = { _, _ -> },
+    onUpdateObservacao: (localId: String, observacao: String) -> Unit = { _, _ -> },
 ) {
     var itemParaEditar by remember { mutableStateOf<ContinuousScanItem?>(null) }
     val semantic = LocalSemanticColors.current
 
     val analyzingCount = remember(items) { items.count { it.isAnalyzing } }
     val incompletosCount = remember(items) { items.count { !it.isAnalyzing && !it.isValidForSave } }
+    val sectorErrorsById = remember(
+        items,
+        setorDoRegistro,
+        setoresCadastrados,
+        catalogoProdutos,
+        categoriasDisponiveis,
+        estoqueCaixasPorSku,
+    ) {
+        items.associate { item ->
+            item.localId to if (item.isAnalyzing || setorDoRegistro.isBlank()) {
+                null
+            } else {
+                validarProdutoNoSetor(
+                    setor = setorDoRegistro,
+                    sku = item.sku,
+                    produtoId = item.produtoId,
+                    setoresCadastrados = setoresCadastrados,
+                    catalogoProdutos = catalogoProdutos,
+                    categorias = categoriasDisponiveis,
+                    estoqueCaixasPorSku = estoqueCaixasPorSku,
+                )
+            }
+        }
+    }
+    val sectorBlockedCount = remember(sectorErrorsById) {
+        sectorErrorsById.values.count { !it.isNullOrBlank() }
+    }
     val totalUnidades = remember(items) { items.sumOf { it.quantidade.coerceAtLeast(0L) } }
     val totalPaletes = remember(items) { items.sumOf { it.numeroPaletes.coerceAtLeast(1L) } }
     val saidasCount = remember(items) { items.count { it.tipo == TipoMovimentacao.SAIDA } }
@@ -223,6 +265,7 @@ fun ContinuousScanReviewDialog(
                             enabled = items.isNotEmpty() &&
                                 analyzingCount == 0 &&
                                 incompletosCount == 0 &&
+                                sectorBlockedCount == 0 &&
                                 !isSubmitting,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -364,6 +407,35 @@ fun ContinuousScanReviewDialog(
                         }
                     }
 
+                    if (sectorBlockedCount > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .testTag("revisao_continua_setor_bloqueado_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                                Text(
+                                    text = "$sectorBlockedCount item(ns) não são aceitos no setor \"$setorDoRegistro\". Exclua ou edite antes de confirmar.",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                    }
+
                     if (items.isEmpty()) {
                         Box(
                             modifier = Modifier
@@ -428,6 +500,15 @@ fun ContinuousScanReviewDialog(
                                 } else {
                                     semantic.retornoAccent
                                 }
+                                val sectorError = sectorErrorsById[item.localId]
+                                val isCaixaItem = isItemCategoriaCaixa(
+                                    sku = item.sku,
+                                    produtoId = item.produtoId,
+                                    catalogoProdutos = catalogoProdutos,
+                                    categorias = categoriasDisponiveis,
+                                    estoqueCaixasPorSku = estoqueCaixasPorSku,
+                                )
+                                val disponivelCaixaSku = estoqueCaixasPorSku[item.sku.trim().uppercase()] ?: 0L
                                 Surface(
                                     color = MaterialTheme.colorScheme.surface,
                                     shape = RoundedCornerShape(14.dp),
@@ -435,6 +516,7 @@ fun ContinuousScanReviewDialog(
                                         width = 1.dp,
                                         color = when {
                                             item.isAnalyzing -> MaterialTheme.colorScheme.primary
+                                            !sectorError.isNullOrBlank() -> MaterialTheme.colorScheme.error
                                             item.isValidForSave -> MaterialTheme.colorScheme.outline
                                             else -> MaterialTheme.colorScheme.error
                                         },
@@ -695,6 +777,115 @@ fun ContinuousScanReviewDialog(
                                             }
                                         }
 
+                                        if (!sectorError.isNullOrBlank()) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("continuo_erro_setor_${item.localId}"),
+                                            ) {
+                                                Text(
+                                                    text = sectorError,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        } else if (!item.isAnalyzing &&
+                                            isCaixaItem &&
+                                            item.tipo == TipoMovimentacao.SAIDA &&
+                                            (disponivelCaixaSku <= 0L || item.quantidade > disponivelCaixaSku)
+                                        ) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("continuo_aviso_estoque_${item.localId}"),
+                                            ) {
+                                                Text(
+                                                    text = if (disponivelCaixaSku <= 0L) {
+                                                        "Sem estoque deste SKU na aba Caixas (disponível: 0 un). A saída será salva mesmo assim."
+                                                    } else {
+                                                        "Estoque em Caixas insuficiente (${formatCount(disponivelCaixaSku)} un disponível). Apenas o disponível será baixado."
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        } else if (!item.isAnalyzing &&
+                                            isCaixaItem &&
+                                            item.tipo == TipoMovimentacao.RETORNO &&
+                                            ruasDisponiveis.isNotEmpty()
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(
+                                                    text = "Para qual rua voltou?",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    FilterChip(
+                                                        selected = item.retornoRuaId.isBlank(),
+                                                        onClick = { onUpdateRetornoRua(item.localId, "") },
+                                                        label = { Text("Não devolver") },
+                                                        modifier = Modifier.testTag("continuo_retorno_rua_nenhuma_${item.localId}"),
+                                                    )
+                                                    ruasDisponiveis.forEach { resumo ->
+                                                        val qtdMesmoSku = resumo.caixas
+                                                            .filter {
+                                                                it.quantidade > 0L &&
+                                                                    it.sku.trim().equals(item.sku.trim(), ignoreCase = true)
+                                                            }
+                                                            .sumOf { it.quantidade }
+                                                        val chipLabel = if (qtdMesmoSku > 0L) {
+                                                            "${resumo.rua.nome} (${formatCount(qtdMesmoSku)} un)"
+                                                        } else {
+                                                            resumo.rua.nome
+                                                        }
+                                                        FilterChip(
+                                                            selected = item.retornoRuaId == resumo.rua.id,
+                                                            onClick = { onUpdateRetornoRua(item.localId, resumo.rua.id) },
+                                                            label = { Text(chipLabel) },
+                                                            modifier = Modifier
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("continuo_retorno_rua_${item.localId}_${resumo.rua.id}"),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (!item.isAnalyzing && item.tipo == TipoMovimentacao.SAIDA) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(
+                                                    text = "Destino da saída:",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    DestinoSaida.entries.forEach { destino ->
+                                                        FilterChip(
+                                                            selected = item.destinoSaida == destino,
+                                                            onClick = { onUpdateDestinoSaida(item.localId, destino) },
+                                                            label = { Text(destino.label) },
+                                                            modifier = Modifier
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("continuo_destino_${item.localId}_${destino.code.lowercase()}"),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
                                         Row(
@@ -819,12 +1010,25 @@ fun ContinuousScanReviewDialog(
                                     )
                                 }
                             }
+                            var editPreferredRuaId by remember(editing.localId) {
+                                mutableStateOf<String?>(editing.retornoRuaId.ifBlank { null })
+                            }
+                            var editDestinoSaida by remember(editing.localId) {
+                                mutableStateOf(editing.destinoSaida)
+                            }
+                            var editObservacao by remember(editing.localId) {
+                                mutableStateOf(editing.observacao)
+                            }
                             MovimentacaoFormBody(
                                 tipo = editing.tipo,
                                 catalogoProdutos = catalogoProdutos,
                                 lotesExistentes = lotesExistentes,
                                 movimentacaoParaEditar = editing.toMovimentacao(),
                                 scannedDraft = null,
+                                estoqueCaixasPorSku = estoqueCaixasPorSku,
+                                ruasDisponiveis = ruasDisponiveis,
+                                preferredRuaId = editPreferredRuaId,
+                                onPreferredRuaIdChange = { editPreferredRuaId = it },
                                 isSubmitting = false,
                                 serverError = null,
                                 modifier = Modifier.weight(1f),
@@ -839,8 +1043,25 @@ fun ContinuousScanReviewDialog(
                                         produtoId,
                                         palletDetails,
                                     )
+                                    onUpdateRetornoRua(editing.localId, editPreferredRuaId.orEmpty())
+                                    onUpdateDestinoSaida(editing.localId, editDestinoSaida)
+                                    onUpdateObservacao(
+                                        editing.localId,
+                                        if (editing.tipo == TipoMovimentacao.RETORNO && editPreferredRuaId.isNullOrBlank()) {
+                                            editObservacao
+                                        } else {
+                                            ""
+                                        },
+                                    )
                                     itemParaEditar = null
                                 },
+                                setorDoRegistro = setorDoRegistro,
+                                setoresCadastrados = setoresCadastrados,
+                                categoriasDisponiveis = categoriasDisponiveis,
+                                destinoSaida = editDestinoSaida,
+                                onDestinoSaidaChange = { editDestinoSaida = it },
+                                observacao = editObservacao,
+                                onObservacaoChange = { editObservacao = it },
                             )
                         }
                     }

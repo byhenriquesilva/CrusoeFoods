@@ -78,6 +78,16 @@ fun isReadableSetorDocumentId(id: String): Boolean =
         id.length in 7..TurnoLogLimits.MAX_PRODUTO_ID_LENGTH &&
         id.matches(SAFE_FIRESTORE_DOC_ID_REGEX)
 
+fun buildCategoriaBaseDocumentId(nome: String): String {
+    val nomeSlug = sanitizeDocIdSlug(nome, maxLength = 48, fallback = "categoria").replace('-', '_')
+    return "cat_${nomeSlug}"
+}
+
+fun isReadableCategoriaDocumentId(id: String): Boolean =
+    id.startsWith("cat_") &&
+        id.length in 5..TurnoLogLimits.MAX_PRODUTO_ID_LENGTH &&
+        id.matches(SAFE_FIRESTORE_DOC_ID_REGEX)
+
 fun buildMovimentacaoReadableBaseId(
     tipo: TipoMovimentacao,
     sku: String,
@@ -96,6 +106,20 @@ fun isReadableMovimentacaoDocumentId(id: String): Boolean {
     if (id.startsWith("pal_sscc_")) return true
     if (id.startsWith("pal_key_")) return !id.matches(LEGACY_OPAQUE_PAL_KEY_REGEX)
     return id.startsWith("saida_sku-") || id.startsWith("retorno_sku-")
+}
+
+fun buildRuaBaseDocumentId(nome: String): String {
+    val nomeSlug = sanitizeDocIdSlug(nome, maxLength = 52, fallback = "rua")
+    return "rua_${nomeSlug}"
+}
+
+fun buildCaixaBaseDocumentId(
+    sku: String,
+    lote: String,
+): String {
+    val skuSlug = sanitizeDocIdSlug(sku, maxLength = 32, fallback = "sem-sku")
+    val loteSlug = sanitizeDocIdSlug(lote, maxLength = 28, fallback = "sem-lote")
+    return "caixa_sku-${skuSlug}_${loteSlug}"
 }
 
 fun resolveNextUniqueDocId(

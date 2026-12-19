@@ -117,6 +117,31 @@
           "type": "string",
           "description": "Código completo lido abaixo do código de barras da folha do palete (opcional)."
         },
+        "estoqueBaixadoQtd": {
+          "type": "integer",
+          "description": "Quantidade efetivamente abatida do estoque de caixas por rua no lançamento desta saída (opcional)."
+        },
+        "estoqueRuaId": {
+          "type": "string",
+          "description": "ID da rua principal onde ocorreu a baixa ou o retorno de estoque de caixas (opcional)."
+        },
+        "estoqueRetornadoQtd": {
+          "type": "integer",
+          "description": "Quantidade efetivamente adicionada ao estoque de caixas no lançamento deste retorno (opcional)."
+        },
+        "estoqueRetornoCaixaId": {
+          "type": "string",
+          "description": "ID do documento de entrada de caixa criado ou incrementado ao registrar retorno para uma rua (opcional)."
+        },
+        "destinoSaida": {
+          "type": "string",
+          "enum": ["", "PRODUCAO", "CD"],
+          "description": "Destino da saída de material (PRODUCAO ou CD)."
+        },
+        "observacao": {
+          "type": "string",
+          "description": "Observação opcional do lançamento (ex.: motivo quando um retorno não é devolvido ao estoque)."
+        },
         "lancadoEm": {
           "type": "string",
           "format": "date-time",
@@ -125,9 +150,39 @@
       },
       "required": ["userId", "registroDiarioId", "tipo", "sku", "descricao", "lote", "quantidade", "numeroPaletes", "lancadoEm"]
     },
+    "CategoriaItem": {
+      "title": "CategoriaItem",
+      "description": "Categoria configurável para classificação de produtos e controle de permissões por setor (gerenciada por DEV e ADMIN).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID da conta DEV ou ADMIN que cadastrou a categoria."
+        },
+        "nome": {
+          "type": "string",
+          "description": "Nome da categoria (ex.: Latas, Rótulos, Caixas, Insumos, Tampas, Outros)."
+        },
+        "contaEstoqueCaixas": {
+          "type": "boolean",
+          "description": "Indica se itens desta categoria movimentam automaticamente o estoque da aba Caixas."
+        },
+        "criadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário de cadastro definidos via FieldValue.serverTimestamp()."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário da última edição definidos via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "nome", "contaEstoqueCaixas", "criadoEm", "atualizadoEm"]
+    },
     "ProdutoCatalogo": {
       "title": "ProdutoCatalogo",
-      "description": "Produto cadastrado no catálogo global compartilhado do almoxarifado para autocompletar SKU e descrição.",
+      "description": "Produto cadastrado no catálogo global compartilhado do almoxarifado para autocompletar SKU, descrição e categoria.",
       "type": "object",
       "properties": {
         "userId": {
@@ -141,6 +196,14 @@
         "nomeItem": {
           "type": "string",
           "description": "Nome do item / descrição padrão do produto."
+        },
+        "categoriaId": {
+          "type": "string",
+          "description": "ID da categoria atribuída ao produto (configurável por DEV/ADMIN)."
+        },
+        "categoriaNome": {
+          "type": "string",
+          "description": "Nome da categoria atribuída ao produto para exibição offline e relatórios."
         },
         "criadoPorNome": {
           "type": "string",
@@ -165,16 +228,23 @@
     },
     "SetorCadastrado": {
       "title": "SetorCadastrado",
-      "description": "Setor operacional compartilhado cadastrado para os registros diários.",
+      "description": "Setor operacional compartilhado cadastrado por DEV/ADMIN com restrições de categorias aceitas no registro diário.",
       "type": "object",
       "properties": {
         "userId": {
           "type": "string",
-          "description": "UID do usuário autenticado que cadastrou o setor."
+          "description": "UID da conta DEV/ADMIN que cadastrou o setor."
         },
         "nome": {
           "type": "string",
           "description": "Nome do setor cadastrado."
+        },
+        "categoriasPermitidas": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lista de IDs de categorias permitidas nos lançamentos deste setor."
         },
         "criadoEm": {
           "type": "string",
@@ -239,6 +309,138 @@
         }
       },
       "required": ["githubRepo", "atualizadoEm"]
+    },
+    "RuaEstoque": {
+      "title": "RuaEstoque",
+      "description": "Rua ou corredor do estoque físico de caixas compartilhado entre operadores autenticados.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado que criou a rua."
+        },
+        "nome": {
+          "type": "string",
+          "description": "Nome ou identificação da rua (ex.: Rua 01, Rua A)."
+        },
+        "observacao": {
+          "type": "string",
+          "description": "Observação opcional sobre a rua."
+        },
+        "criadoPorNome": {
+          "type": "string",
+          "description": "Nome do usuário que criou a rua."
+        },
+        "criadoPorEmail": {
+          "type": "string",
+          "description": "E-mail do usuário que criou a rua."
+        },
+        "criadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário de criação definidos via FieldValue.serverTimestamp()."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário da última atualização definidos via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "nome", "criadoEm", "atualizadoEm"]
+    },
+    "CaixaEstoque": {
+      "title": "CaixaEstoque",
+      "description": "Entrada de palete/lote de caixas armazenada em uma rua do estoque físico (cada entrada equivale a 1 palete).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID do usuário autenticado que lançou a entrada."
+        },
+        "ruaId": {
+          "type": "string",
+          "description": "ID da rua pai no estoque."
+        },
+        "sku": {
+          "type": "string",
+          "description": "Código SKU da caixa."
+        },
+        "descricao": {
+          "type": "string",
+          "description": "Descrição da caixa."
+        },
+        "lote": {
+          "type": "string",
+          "description": "Lote da caixa (opcional)."
+        },
+        "quantidade": {
+          "type": "integer",
+          "description": "Quantidade atual de unidades/caixas disponíveis nesta entrada."
+        },
+        "numeroPaletes": {
+          "type": "integer",
+          "description": "Quantidade de paletes desta entrada (1 por entrada)."
+        },
+        "produtoId": {
+          "type": "string",
+          "description": "Referência lógica opcional ao produto no catálogo."
+        },
+        "observacao": {
+          "type": "string",
+          "description": "Observação opcional sobre a entrada de caixas."
+        },
+        "criadoPorNome": {
+          "type": "string",
+          "description": "Nome do usuário que adicionou as caixas ao estoque."
+        },
+        "criadoPorEmail": {
+          "type": "string",
+          "description": "E-mail do usuário que adicionou as caixas ao estoque."
+        },
+        "lancadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário de lançamento definidos via FieldValue.serverTimestamp()."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data e horário da última atualização definidos via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "ruaId", "sku", "descricao", "lote", "quantidade", "numeroPaletes", "lancadoEm", "atualizadoEm"]
+    },
+    "MovimentacaoCaixa": {
+      "title": "MovimentacaoCaixa",
+      "description": "Registro imutável de auditoria de movimentações do estoque de caixas (entradas, saídas, retornos, transferências, ajustes e exclusões).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "usuarioNome": { "type": "string" },
+        "usuarioEmail": { "type": "string" },
+        "tipo": {
+          "type": "string",
+          "enum": ["ENTRADA", "SAIDA_PRODUCAO", "SAIDA_CD", "RETORNO", "TRANSFERENCIA", "AJUSTE", "EXCLUSAO"]
+        },
+        "sku": { "type": "string" },
+        "descricao": { "type": "string" },
+        "lote": { "type": "string" },
+        "quantidade": { "type": "integer" },
+        "numeroPaletes": { "type": "integer" },
+        "produtoId": { "type": "string" },
+        "ruaOrigemId": { "type": "string" },
+        "ruaOrigemNome": { "type": "string" },
+        "ruaDestinoId": { "type": "string" },
+        "ruaDestinoNome": { "type": "string" },
+        "registroDiarioId": { "type": "string" },
+        "movimentacaoRegistroId": { "type": "string" },
+        "setor": { "type": "string" },
+        "turno": { "type": "string" },
+        "observacao": { "type": "string" },
+        "dataReferencia": { "type": "string" },
+        "criadoEm": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "tipo", "sku", "descricao", "quantidade", "numeroPaletes", "criadoEm"]
     }
   },
   "firestore": {
@@ -283,6 +485,49 @@
         "$ref": "#/entities/AtualizacaoConfig"
       },
       "description": "Configurações globais do aplicativo (ex.: atualizacoes e setores_seed)."
+    },
+    "/ruas/{ruaId}": {
+      "schema": {
+        "$ref": "#/entities/RuaEstoque"
+      },
+      "description": "Ruas do estoque global de caixas compartilhadas entre contas autenticadas."
+    },
+    "/ruas/{ruaId}/caixas/{caixaId}": {
+      "schema": {
+        "$ref": "#/entities/CaixaEstoque"
+      },
+      "description": "Entradas individuais de caixas/paletes dentro de uma rua do estoque."
+    },
+    "/movimentacoes_caixas/{movId}": {
+      "schema": {
+        "$ref": "#/entities/MovimentacaoCaixa"
+      },
+      "description": "Histórico de auditoria das movimentações do estoque de caixas."
+    },
+    "/historico_auditoria/{auditId}": {
+      "schema": {
+        "title": "HistoricoAuditoria",
+        "description": "Registro imutável de auditoria de exclusões lógicas, alterações e restaurações (leitura exclusiva de DEV).",
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string" },
+          "usuarioNome": { "type": "string" },
+          "usuarioEmail": { "type": "string" },
+          "entidade": { "type": "string", "enum": ["REGISTRO", "MOVIMENTACAO", "RUA", "CAIXA", "PRODUTO", "CATEGORIA", "SETOR"] },
+          "acao": { "type": "string", "enum": ["EXCLUSAO", "EDICAO", "RESTAURACAO"] },
+          "docId": { "type": "string" },
+          "docPath": { "type": "string" },
+          "parentId": { "type": "string" },
+          "ownerUserId": { "type": "string" },
+          "titulo": { "type": "string" },
+          "resumo": { "type": "string" },
+          "dadosAnteriores": { "type": "object" },
+          "dadosNovos": { "type": "object" },
+          "criadoEm": { "type": "string", "format": "date-time" }
+        },
+        "required": ["userId", "entidade", "acao", "docId", "docPath", "titulo", "resumo", "criadoEm"]
+      },
+      "description": "Auditoria geral de exclusões (soft-delete), alterações e restaurações visível exclusivamente para a conta DEV."
     }
   }
 }

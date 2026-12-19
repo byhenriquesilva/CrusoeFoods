@@ -5,6 +5,30 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
+enum class StatusAcessoConta(val code: String, val label: String) {
+    PENDENTE("PENDENTE", "Aguardando autorização"),
+    AUTORIZADO("AUTORIZADO", "Autorizado"),
+    RECUSADO("RECUSADO", "Recusado"),
+    REVOGADO("REVOGADO", "Acesso restringido");
+
+    companion object {
+        fun fromCode(code: String?): StatusAcessoConta {
+            val normalized = code?.trim()?.uppercase().orEmpty()
+            // Contas já registradas antes desta regra não possuem statusAcesso e seguem autorizadas
+            if (normalized.isBlank()) return AUTORIZADO
+            return entries.firstOrNull { it.code == normalized } ?: AUTORIZADO
+        }
+    }
+}
+
+enum class EstadoAcessoConta {
+    CARREGANDO,
+    AUTORIZADO,
+    PENDENTE,
+    RECUSADO,
+    REVOGADO,
+}
+
 @IgnoreExtraProperties
 data class ContaConectada(
     @DocumentId val id: String = "",
@@ -12,6 +36,10 @@ data class ContaConectada(
     val nome: String = "",
     val email: String = "",
     val cargo: String = CargoPermissao.USUARIO.code,
+    val statusAcesso: String = StatusAcessoConta.AUTORIZADO.code,
+    val solicitadoEm: Timestamp? = null,
+    val statusAtualizadoEm: Timestamp? = null,
+    val statusAtualizadoPorEmail: String = "",
     @ServerTimestamp val ultimoAcessoEm: Timestamp? = null,
 ) {
     val resolvedUid: String
@@ -26,6 +54,13 @@ data class ContaConectada(
                 CargoPermissao.ADMIN, CargoPermissao.USUARIO -> parsed
             }
         }
+
+    val resolvedStatusAcesso: StatusAcessoConta
+        get() = if (TurnoLogDefaults.isDevEmail(email)) {
+            StatusAcessoConta.AUTORIZADO
+        } else {
+            StatusAcessoConta.fromCode(statusAcesso)
+        }
 }
 
 data class ContaConectadaResumo(
@@ -34,6 +69,7 @@ data class ContaConectadaResumo(
     val email: String,
     val registrosCount: Int,
     val cargo: CargoPermissao = CargoPermissao.USUARIO,
+    val statusAcesso: StatusAcessoConta = StatusAcessoConta.AUTORIZADO,
     val isCurrentUser: Boolean,
 ) {
     val isDev: Boolean
@@ -43,7 +79,7 @@ data class ContaConectadaResumo(
         get() = cargo == CargoPermissao.ADMIN
 
     val canManageOtherAccounts: Boolean
-        get() = cargo.canManageOtherAccounts
+        get() = cargo.canManageOtherAccounts && statusAcesso == StatusAcessoConta.AUTORIZADO
 
     val tituloDisplay: String
         get() = when {
@@ -90,6 +126,7 @@ fun construirResumoContasConectadas(
             email = email,
             registrosCount = 0,
             cargo = conta.resolvedCargo,
+            statusAcesso = conta.resolvedStatusAcesso,
             isCurrentUser = uid == currentUserId,
         )
     }
@@ -106,12 +143,18 @@ fun construirResumoContasConectadas(
             existing != null -> existing.cargo
             else -> CargoPermissao.USUARIO
         }
+        val resolvedStatus = when {
+            TurnoLogDefaults.isDevEmail(email) -> StatusAcessoConta.AUTORIZADO
+            existing != null -> existing.statusAcesso
+            else -> StatusAcessoConta.AUTORIZADO
+        }
         byUid[uid] = ContaConectadaResumo(
             userId = uid,
             nome = nome,
             email = email,
             registrosCount = (existing?.registrosCount ?: 0) + 1,
             cargo = resolvedCargo,
+            statusAcesso = resolvedStatus,
             isCurrentUser = uid == currentUserId,
         )
     }
