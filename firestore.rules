@@ -312,9 +312,9 @@ service cloud.firestore {
       return data.userId is string &&
              data.userId == expectedUserId &&
              data.entidade is string &&
-             data.entidade in ['REGISTRO', 'MOVIMENTACAO', 'RUA', 'CAIXA', 'PRODUTO', 'CATEGORIA', 'SETOR', 'CONTA'] &&
+             data.entidade in ['REGISTRO', 'MOVIMENTACAO', 'RUA', 'CAIXA', 'PORTA_PALETE', 'VAGA_WMS', 'PRODUTO', 'CATEGORIA', 'SETOR', 'CONTA'] &&
              data.acao is string &&
-             data.acao in ['EXCLUSAO', 'EDICAO', 'RESTAURACAO'] &&
+             data.acao in ['CRIACAO', 'EDICAO', 'EXCLUSAO', 'RESTAURACAO', 'DUPLICACAO', 'TRANSFERENCIA', 'MOVIMENTACAO', 'BLOQUEIO'] &&
              data.docId is string &&
              data.docId.size() >= 1 &&
              data.docId.size() <= 128 &&
@@ -729,5 +729,164 @@ service cloud.firestore {
       allow list: if isDev();
       allow create, update, delete: if false;
     }
+
+    // === Módulo WMS de Porta-Paletes (Aba Rótulos) ===
+    function isValidHexColor(value) {
+      return value is string && value.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function isValidPortaPalete(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             (!('modulo' in data) || (data.modulo is string && data.modulo in ['ROTULOS', 'INSUMOS'])) &&
+             data.numero is int &&
+             data.numero >= 1 &&
+             data.nome is string &&
+             data.nome.size() <= 100 &&
+             data.quantidadeColunas is int &&
+             data.quantidadeColunas >= 1 &&
+             data.quantidadeNiveis is int &&
+             data.quantidadeNiveis >= 1 &&
+             data.vagasPorPosicao is int &&
+             data.vagasPorPosicao >= 1 &&
+             (!('widthM' in data) || (data.widthM is number && data.widthM > 0)) &&
+             (!('heightM' in data) || (data.heightM is number && data.heightM > 0)) &&
+             (!('depthM' in data) || (data.depthM is number && data.depthM > 0)) &&
+             (!('levelSpacingM' in data) || (data.levelSpacingM is number && data.levelSpacingM > 0)) &&
+             (!('paletaNome' in data) || (data.paletaNome is string && data.paletaNome.size() <= 60)) &&
+             (!('corMontantesHex' in data) || isValidHexColor(data.corMontantesHex)) &&
+             (!('corLongarinasHex' in data) || isValidHexColor(data.corLongarinasHex)) &&
+             (!('vagasOcupadasCount' in data) || (data.vagasOcupadasCount is int && data.vagasOcupadasCount >= 0)) &&
+             (!('vagasBloqueadasCount' in data) || (data.vagasBloqueadasCount is int && data.vagasBloqueadasCount >= 0)) &&
+             (!('criadoPorNome' in data) || (data.criadoPorNome is string && data.criadoPorNome.size() <= 120)) &&
+             (!('criadoPorEmail' in data) || (data.criadoPorEmail is string && data.criadoPorEmail.size() <= 160)) &&
+             isValidSoftDeleteFields(data) &&
+             data.criadoEm is timestamp &&
+             data.atualizadoEm is timestamp;
+    }
+
+    function isValidVagaWms(data, ppId) {
+      return data.portaPaleteId is string &&
+             data.portaPaleteId == ppId &&
+             data.numeroPP is int &&
+             data.numeroPP >= 1 &&
+             data.colunaY is int &&
+             data.colunaY >= 1 &&
+             data.nivelZ is int &&
+             data.nivelZ >= 1 &&
+             data.vagaCodigo is string &&
+             data.vagaCodigo.size() >= 1 &&
+             data.vagaCodigo.size() <= 8 &&
+             data.enderecoPosicao is string &&
+             data.enderecoPosicao.size() <= 40 &&
+             data.enderecoCompleto is string &&
+             data.enderecoCompleto.size() <= 56 &&
+             data.status is string &&
+             data.status in ['LIVRE', 'OCUPADA', 'BLOQUEADA'] &&
+             (!('produtoNome' in data) || (data.produtoNome is string && data.produtoNome.size() <= 160)) &&
+             (!('sku' in data) || (data.sku is string && data.sku.size() <= 64)) &&
+             (!('quantidade' in data) || (data.quantidade is number && data.quantidade >= 0)) &&
+             (!('unidade' in data) || (data.unidade is string && data.unidade.size() <= 24)) &&
+             (!('lote' in data) || (data.lote is string && data.lote.size() <= 64)) &&
+             (!('validade' in data) || (data.validade is string && data.validade.size() <= 24)) &&
+             (!('dataEntrada' in data) || (data.dataEntrada is string && data.dataEntrada.size() <= 24)) &&
+             (!('observacao' in data) || (data.observacao is string && data.observacao.size() <= 200)) &&
+             (!('atualizadoPorUid' in data) || (data.atualizadoPorUid is string && data.atualizadoPorUid.size() <= 128)) &&
+             (!('atualizadoPorNome' in data) || (data.atualizadoPorNome is string && data.atualizadoPorNome.size() <= 120)) &&
+             (!('atualizadoPorEmail' in data) || (data.atualizadoPorEmail is string && data.atualizadoPorEmail.size() <= 160)) &&
+             data.atualizadoEm is timestamp;
+    }
+
+    function isValidMovimentacaoWms(data, expectedUid) {
+      return data.userId is string &&
+             data.userId == expectedUid &&
+             (!('modulo' in data) || (data.modulo is string && data.modulo in ['ROTULOS', 'INSUMOS'])) &&
+             data.tipo is string &&
+             data.tipo in ['ENTRADA', 'SAIDA', 'TRANSFERENCIA', 'AJUSTE', 'BLOQUEIO', 'DESBLOQUEIO'] &&
+             (!('usuarioNome' in data) || (data.usuarioNome is string && data.usuarioNome.size() <= 120)) &&
+             (!('usuarioEmail' in data) || (data.usuarioEmail is string && data.usuarioEmail.size() <= 160)) &&
+             (!('portaPaleteOrigemId' in data) || (data.portaPaleteOrigemId is string && data.portaPaleteOrigemId.size() <= 128)) &&
+             (!('enderecoOrigem' in data) || (data.enderecoOrigem is string && data.enderecoOrigem.size() <= 64)) &&
+             (!('portaPaleteDestinoId' in data) || (data.portaPaleteDestinoId is string && data.portaPaleteDestinoId.size() <= 128)) &&
+             (!('enderecoDestino' in data) || (data.enderecoDestino is string && data.enderecoDestino.size() <= 64)) &&
+             (!('sku' in data) || (data.sku is string && data.sku.size() <= 64)) &&
+             (!('produtoNome' in data) || (data.produtoNome is string && data.produtoNome.size() <= 160)) &&
+             (!('quantidade' in data) || (data.quantidade is number && data.quantidade >= 0)) &&
+             (!('unidade' in data) || (data.unidade is string && data.unidade.size() <= 24)) &&
+             (!('lote' in data) || (data.lote is string && data.lote.size() <= 64)) &&
+             (!('observacao' in data) || (data.observacao is string && data.observacao.size() <= 200)) &&
+             data.criadoEm is timestamp;
+    }
+
+    // Busca global de SKU, produto, lote e endereço em todos os porta-paletes
+    match /{path=**}/vagas/{vagaId} {
+      allow read: if isAuthorizedUser();
+    }
+
+    match /porta_paletes/{ppId} {
+      allow get: if isAuthorizedUser() && isValidId(ppId);
+      allow list: if isAuthorizedUser();
+
+      allow create: if isAdminOrDev() &&
+                       isValidId(ppId) &&
+                       incoming().keys().hasAll(['userId', 'numero', 'nome', 'quantidadeColunas', 'quantidadeNiveis', 'vagasPorPosicao', 'criadoEm', 'atualizadoEm']) &&
+                       isValidPortaPalete(incoming()) &&
+                       incoming().userId == request.auth.uid;
+
+      // DEV/ADMIN podem editar estrutura/aparência/soft-delete;
+      // qualquer usuário autorizado pode atualizar contadores ao movimentar/bloquear vagas.
+      allow update: if isValidId(ppId) &&
+                       isValidPortaPalete(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().criadoEm == existing().criadoEm &&
+                       (
+                         isAdminOrDev() ||
+                         (isAuthorizedUser() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['vagasOcupadasCount', 'vagasBloqueadasCount', 'atualizadoEm']))
+                       );
+
+      allow delete: if isDev() && isValidId(ppId);
+
+      match /vagas/{vagaId} {
+        allow get: if isAuthorizedUser() && isValidId(ppId) && isValidId(vagaId);
+        allow list: if isAuthorizedUser() && isValidId(ppId);
+
+        allow create: if isAdminOrDev() &&
+                         isValidId(ppId) &&
+                         isValidId(vagaId) &&
+                         isValidVagaWms(incoming(), ppId) &&
+                         exists(/databases/$(database)/documents/porta_paletes/$(ppId));
+
+        allow update: if isAuthorizedUser() &&
+                         isValidId(ppId) &&
+                         isValidId(vagaId) &&
+                         isValidVagaWms(incoming(), ppId) &&
+                         incoming().portaPaleteId == existing().portaPaleteId &&
+                         incoming().colunaY == existing().colunaY &&
+                         incoming().nivelZ == existing().nivelZ &&
+                         incoming().vagaCodigo == existing().vagaCodigo &&
+                         (
+                           isAdminOrDev() ||
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'produtoNome', 'sku', 'quantidade', 'unidade',
+                             'lote', 'validade', 'dataEntrada', 'observacao',
+                             'atualizadoPorUid', 'atualizadoPorNome', 'atualizadoPorEmail', 'atualizadoEm'
+                           ])
+                         );
+
+        // Limpeza segura apenas por ADMIN/DEV ao reduzir estrutura (somente vagas livres verificadas no app/regras)
+        allow delete: if isAdminOrDev() && isValidId(ppId) && isValidId(vagaId) && existing().status == 'LIVRE';
+      }
+    }
+
+    match /movimentacoes_wms/{movId} {
+      allow get: if isAuthorizedUser() && isValidId(movId);
+      allow list: if isAuthorizedUser();
+      allow create: if isAuthorizedUser() && isValidId(movId) && isValidMovimentacaoWms(incoming(), request.auth.uid);
+      allow update: if false;
+      allow delete: if isDev() && isValidId(movId);
+    }
   }
 }
+

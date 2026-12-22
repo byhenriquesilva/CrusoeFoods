@@ -124,6 +124,7 @@ fun RegistroResumoCard(
     resumo: RegistroDiarioResumo,
     onAbrirClick: () -> Unit,
     onEditarClick: () -> Unit,
+    onEditarDataClick: (() -> Unit)? = null,
     onExportarClick: () -> Unit = {},
     onExcluirClick: () -> Unit,
     showFullDate: Boolean = true,
@@ -264,6 +265,17 @@ fun RegistroResumoCard(
                         },
                         modifier = Modifier.testTag("registro_editar_${registro.id}"),
                     )
+                    if (onEditarDataClick != null) {
+                        DropdownMenuItem(
+                            text = { Text("Alterar data") },
+                            leadingIcon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditarDataClick()
+                            },
+                            modifier = Modifier.testTag("registro_alterar_data_${registro.id}"),
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Exportar") },
                         leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
@@ -449,6 +461,7 @@ fun EditarRegistroBottomSheet(
     setoresCadastrados: List<SetorCadastrado> = emptyList(),
     categoriasDisponiveis: List<CategoriaItem> = TurnoLogDefaults.categoriasPadrao,
     canManageSetores: Boolean = false,
+    abrirDataAoAbrir: Boolean = false,
 ) {
     val registro = resumo.registro
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -465,7 +478,7 @@ fun EditarRegistroBottomSheet(
     }
     var usarOutroSetor by remember(registro.id, canManageSetores) { mutableStateOf(canManageSetores && !preDefined) }
     var outroSetorTexto by remember(registro.id) { mutableStateOf(if (!preDefined) registro.setor else "") }
-    var showDatePicker by remember { mutableStateOf(false) }
+    var showDatePicker by remember(registro.id, abrirDataAoAbrir) { mutableStateOf(abrirDataAoAbrir) }
     var localError by remember { mutableStateOf<String?>(null) }
 
     if (showDatePicker) {
@@ -511,44 +524,68 @@ fun EditarRegistroBottomSheet(
                 style = MaterialTheme.typography.titleLarge,
             )
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showDatePicker = true },
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
+                Text(
+                    text = "Data de criação / referência",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .heightIn(min = 52.dp)
+                        .clickable { showDatePicker = true }
+                        .testTag("editar_registro_data_button"),
                 ) {
                     Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.CalendarMonth,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CalendarMonth,
+                                contentDescription = "Selecionar data do registro",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = formatIsoDateToBr(dataReferencia),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                ),
+                            )
+                        }
                         Text(
-                            text = formatIsoDateToBr(dataReferencia),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                            ),
+                            text = "ALTERAR",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
+                }
+                Text(
+                    text = "Altera a data exibida nas listas, filtros e relatórios.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (registro.criadoEm != null) {
                     Text(
-                        text = "ALTERAR",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = "Registrado originalmente em: ${formatTimestampFull(registro.criadoEm)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                     )
                 }
             }

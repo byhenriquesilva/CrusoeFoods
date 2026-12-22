@@ -347,6 +347,8 @@ fun SmoothTabTransitionHost(
     modifier: Modifier = Modifier,
     registrosContent: @Composable () -> Unit,
     caixasContent: (@Composable () -> Unit)? = null,
+    rotulosContent: (@Composable () -> Unit)? = null,
+    insumosContent: (@Composable () -> Unit)? = null,
     devContent: (@Composable () -> Unit)? = null,
     placeholderContent: @Composable (AppNavTab) -> Unit,
 ) {
@@ -380,6 +382,12 @@ fun SmoothTabTransitionHost(
     val hasDedicatedCaixas = caixasContent != null
     val isCaixasVisible = hasDedicatedCaixas &&
         (currentTab == AppNavTab.CAIXAS || exitingTab == AppNavTab.CAIXAS)
+    val hasDedicatedRotulos = rotulosContent != null
+    val isRotulosVisible = hasDedicatedRotulos &&
+        (currentTab == AppNavTab.ROTULOS || exitingTab == AppNavTab.ROTULOS)
+    val hasDedicatedInsumos = insumosContent != null
+    val isInsumosVisible = hasDedicatedInsumos &&
+        (currentTab == AppNavTab.INSUMOS || exitingTab == AppNavTab.INSUMOS)
     val hasDedicatedDev = devContent != null
     val isDevVisible = hasDedicatedDev &&
         (currentTab == AppNavTab.DEV || exitingTab == AppNavTab.DEV)
@@ -408,6 +416,8 @@ fun SmoothTabTransitionHost(
     fun isPlaceholderTab(tab: AppNavTab): Boolean =
         tab != AppNavTab.REGISTROS &&
             (!hasDedicatedCaixas || tab != AppNavTab.CAIXAS) &&
+            (!hasDedicatedRotulos || tab != AppNavTab.ROTULOS) &&
+            (!hasDedicatedInsumos || tab != AppNavTab.INSUMOS) &&
             (!hasDedicatedDev || tab != AppNavTab.DEV)
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -427,6 +437,26 @@ fun SmoothTabTransitionHost(
                     .fillMaxSize()
                     .tabTransitionGraphics(AppNavTab.CAIXAS),
                 content = caixasContent,
+            )
+        }
+
+        if (rotulosContent != null) {
+            KeepAliveTabSlot(
+                visible = isRotulosVisible,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .tabTransitionGraphics(AppNavTab.ROTULOS),
+                content = rotulosContent,
+            )
+        }
+
+        if (insumosContent != null) {
+            KeepAliveTabSlot(
+                visible = isInsumosVisible,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .tabTransitionGraphics(AppNavTab.INSUMOS),
+                content = insumosContent,
             )
         }
 

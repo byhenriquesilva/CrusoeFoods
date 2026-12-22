@@ -1,13 +1,21 @@
 package com.example.data.export
 
+import com.example.data.model.ModuloWms
 import com.example.data.model.Movimentacao
 import com.example.data.model.MovimentacaoCaixa
+import com.example.data.model.MovimentacaoWms
+import com.example.data.model.PortaPaleteEstrutura
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RuaEstoqueResumo
 import com.example.data.model.SkuAgrupado
 import com.example.data.model.TipoMovimentacao
 import com.example.data.model.TipoMovimentacaoCaixa
+import com.example.data.model.VagaPortaPalete
+import com.example.data.model.formatPercentPtBr
+import com.example.data.model.formatQuantidadeWms
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -1465,4 +1473,211 @@ object ExcelReportWriter {
         }
         return "$letters$row"
     }
+
+    fun generateWmsReport(
+        modulo: ModuloWms,
+        portaPaletes: List<PortaPaleteEstrutura>,
+        vagasDoRackAtual: List<VagaPortaPalete>,
+        rackAtual: PortaPaleteEstrutura?,
+        movimentacoes: List<MovimentacaoWms>,
+    ): ByteArray {
+        val racksVisiveis = portaPaletes.filter { !it.excluido }
+        val activeRackIds = racksVisiveis.map { it.id }.toSet()
+        val rackAtualVisivel = rackAtual?.takeIf { !it.excluido }
+        val vagasVisiveis = if (rackAtualVisivel != null) vagasDoRackAtual else emptyList()
+        val movsVisiveis = movimentacoes.filter { mov ->
+            val orig = mov.portaPaleteOrigemId.trim()
+            val dest = mov.portaPaleteDestinoId.trim()
+            when {
+                orig.isNotBlank() && dest.isNotBlank() -> orig in activeRackIds || dest in activeRackIds
+                dest.isNotBlank() -> dest in activeRackIds
+                orig.isNotBlank() -> orig in activeRackIds
+                else -> activeRackIds.isNotEmpty()
+            }
+        }
+        val sheetNames = listOf(
+            "Porta-Paletes",
+            "Vagas Selecionado",
+            "Movimentações",
+        )
+        val out = ByteArrayOutputStream(48 * 1024)
+        ZipOutputStream(out).use { zip ->
+            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml(sheetNames.size))
+            writeZipEntry(zip, "_rels/.rels", rootRelsXml())
+            writeZipEntry(zip, "xl/workbook.xml", workbookXml(sheetNames))
+            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(sheetNames.size))
+            writeZipEntry(zip, "xl/styles.xml", stylesXml())
+            writeZipEntry(zip, "xl/worksheets/sheet1.xml", buildWmsRacksSheetXml(modulo, racksVisiveis))
+            writeZipEntry(zip, "xl/worksheets/sheet2.xml", buildWmsVagasSheetXml(modulo, rackAtualVisivel, vagasVisiveis))
+            writeZipEntry(zip, "xl/worksheets/sheet3.xml", buildWmsMovsSheetXml(modulo, movsVisiveis))
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildWmsRacksSheetXml(
+        modulo: ModuloWms,
+        portaPaletes: List<PortaPaleteEstrutura>,
+    ): String {
+        val colCount = 8
+        val sb = StringBuilder(8192)
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("""<cols>""")
+        listOf(10, 32, 12, 12, 12, 14, 14, 14).forEachIndexed { idx, w ->
+            sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""")
+        }
+        sb.append("</cols><sheetData>")
+        val merges = mutableListOf("A1:H1", "A2:H2")
+        sb.append("""<row r="1" ht="28" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, "OCUPAÇÃO WMS — ${modulo.label.uppercase(Locale.ROOT)}", STYLE_BANNER)
+        sb.append("</row>")
+        sb.append("""<row r="2" ht="20" customHeight="1">""")
+        appendMergedRowString(sb, 2, colCount, "Total de estruturas: ${portaPaletes.size}", STYLE_META)
+        sb.append("</row>")
+        val headers = listOf("PP", "Nome / Descrição", "Colunas (Y)", "Níveis (Z)", "Vagas/Pos", "Capacidade", "Ocupadas", "Ocupação %")
+        sb.append("""<row r="3" ht="22" customHeight="1">""")
+        headers.forEachIndexed { idx, h -> appendStringCell(sb, 3, idx, h, STYLE_TBL_HEADER) }
+        sb.append("</row>")
+        var rowIdx = 4
+        if (portaPaletes.isEmpty()) {
+            merges.add("A4:H4")
+            sb.append("""<row r="4">""")
+            appendMergedRowString(sb, 4, colCount, "Nenhum porta-palete cadastrado neste módulo.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+        } else {
+            portaPaletes.forEachIndexed { i, pp ->
+                val textStyle = if (i % 2 == 0) STYLE_ROW_TEXT_EVEN else STYLE_ROW_TEXT_ODD
+                val numStyle = if (i % 2 == 0) STYLE_ROW_NUM_EVEN else STYLE_ROW_NUM_ODD
+                val centerStyle = if (i % 2 == 0) STYLE_ROW_CENTER_EVEN else STYLE_ROW_CENTER_ODD
+                sb.append("""<row r="$rowIdx">""")
+                appendStringCell(sb, rowIdx, 0, pp.displayCurto, centerStyle)
+                appendStringCell(sb, rowIdx, 1, pp.nome.ifBlank { pp.displayCurto }, textStyle)
+                appendNumberCell(sb, rowIdx, 2, pp.quantidadeColunas.toLong(), numStyle)
+                appendNumberCell(sb, rowIdx, 3, pp.quantidadeNiveis.toLong(), numStyle)
+                appendNumberCell(sb, rowIdx, 4, pp.vagasPorPosicao.toLong(), numStyle)
+                appendNumberCell(sb, rowIdx, 5, pp.totalVagas.toLong(), numStyle)
+                appendNumberCell(sb, rowIdx, 6, pp.vagasOcupadasCount.toLong(), numStyle)
+                appendStringCell(sb, rowIdx, 7, formatPercentPtBr(pp.percentualOcupacaoEstimado), centerStyle)
+                sb.append("</row>")
+                rowIdx++
+            }
+        }
+        sb.append("</sheetData><mergeCells count=\"${merges.size}\">")
+        merges.forEach { sb.append("""<mergeCell ref="$it"/>""") }
+        sb.append("""</mergeCells><pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>""")
+        return sb.toString()
+    }
+
+    private fun buildWmsVagasSheetXml(
+        modulo: ModuloWms,
+        rackAtual: PortaPaleteEstrutura?,
+        vagas: List<VagaPortaPalete>,
+    ): String {
+        val colCount = 8
+        val sb = StringBuilder(16384)
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("""<cols>""")
+        listOf(16, 14, 16, 30, 14, 10, 16, 14).forEachIndexed { idx, w ->
+            sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""")
+        }
+        sb.append("</cols><sheetData>")
+        val merges = mutableListOf("A1:H1", "A2:H2")
+        val titulo = if (rackAtual != null) "MAPA DE VAGAS — ${rackAtual.displayTitulo}" else "MAPA DE VAGAS — ${modulo.label.uppercase(Locale.ROOT)}"
+        sb.append("""<row r="1" ht="28" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, titulo, STYLE_BANNER)
+        sb.append("</row>")
+        sb.append("""<row r="2" ht="20" customHeight="1">""")
+        appendMergedRowString(sb, 2, colCount, "Endereços listados: ${vagas.size}", STYLE_META)
+        sb.append("</row>")
+        val headers = listOf("Endereço", "Status", "SKU", "Produto", "Quantidade", "Unidade", "Lote", "Validade")
+        sb.append("""<row r="3" ht="22" customHeight="1">""")
+        headers.forEachIndexed { idx, h -> appendStringCell(sb, 3, idx, h, STYLE_TBL_HEADER) }
+        sb.append("</row>")
+        var rowIdx = 4
+        if (vagas.isEmpty()) {
+            merges.add("A4:H4")
+            sb.append("""<row r="4">""")
+            appendMergedRowString(sb, 4, colCount, "Nenhuma vaga carregada para o porta-palete selecionado.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+        } else {
+            vagas.forEachIndexed { i, v ->
+                val textStyle = if (i % 2 == 0) STYLE_ROW_TEXT_EVEN else STYLE_ROW_TEXT_ODD
+                val centerStyle = if (i % 2 == 0) STYLE_ROW_CENTER_EVEN else STYLE_ROW_CENTER_ODD
+                sb.append("""<row r="$rowIdx">""")
+                appendStringCell(sb, rowIdx, 0, v.resolvedEnderecoCompleto, centerStyle)
+                appendStringCell(sb, rowIdx, 1, v.statusEnum.label, centerStyle)
+                appendStringCell(sb, rowIdx, 2, v.sku, centerStyle)
+                appendStringCell(sb, rowIdx, 3, v.produtoNome, textStyle)
+                appendStringCell(sb, rowIdx, 4, if (v.isOcupada) formatQuantidadeWms(v.quantidade) else "0", centerStyle)
+                appendStringCell(sb, rowIdx, 5, if (v.isOcupada) v.unidade else "", centerStyle)
+                appendStringCell(sb, rowIdx, 6, v.lote, centerStyle)
+                appendStringCell(sb, rowIdx, 7, v.validade, centerStyle)
+                sb.append("</row>")
+                rowIdx++
+            }
+        }
+        sb.append("</sheetData><mergeCells count=\"${merges.size}\">")
+        merges.forEach { sb.append("""<mergeCell ref="$it"/>""") }
+        sb.append("""</mergeCells><pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>""")
+        return sb.toString()
+    }
+
+    private fun buildWmsMovsSheetXml(
+        modulo: ModuloWms,
+        movimentacoes: List<MovimentacaoWms>,
+    ): String {
+        val colCount = 9
+        val sdf = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.forLanguageTag("pt-BR"))
+        val sb = StringBuilder(16384)
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("""<cols>""")
+        listOf(18, 16, 15, 15, 14, 28, 14, 20, 26).forEachIndexed { idx, w ->
+            sb.append("""<col min="${idx + 1}" max="${idx + 1}" width="$w" customWidth="1"/>""")
+        }
+        sb.append("</cols><sheetData>")
+        val merges = mutableListOf("A1:I1", "A2:I2")
+        sb.append("""<row r="1" ht="28" customHeight="1">""")
+        appendMergedRowString(sb, 1, colCount, "HISTÓRICO DE MOVIMENTAÇÕES WMS — ${modulo.label.uppercase(Locale.ROOT)}", STYLE_BANNER)
+        sb.append("</row>")
+        sb.append("""<row r="2" ht="20" customHeight="1">""")
+        appendMergedRowString(sb, 2, colCount, "Total de movimentações: ${movimentacoes.size}", STYLE_META)
+        sb.append("</row>")
+        val headers = listOf("Data / Hora", "Tipo", "Origem", "Destino", "SKU", "Produto", "Quantidade", "Responsável", "Observação")
+        sb.append("""<row r="3" ht="22" customHeight="1">""")
+        headers.forEachIndexed { idx, h -> appendStringCell(sb, 3, idx, h, STYLE_TBL_HEADER) }
+        sb.append("</row>")
+        var rowIdx = 4
+        if (movimentacoes.isEmpty()) {
+            merges.add("A4:I4")
+            sb.append("""<row r="4">""")
+            appendMergedRowString(sb, 4, colCount, "Nenhuma movimentação registrada neste módulo.", STYLE_EMPTY_MSG)
+            sb.append("</row>")
+        } else {
+            movimentacoes.forEachIndexed { i, mov ->
+                val textStyle = if (i % 2 == 0) STYLE_ROW_TEXT_EVEN else STYLE_ROW_TEXT_ODD
+                val centerStyle = if (i % 2 == 0) STYLE_ROW_CENTER_EVEN else STYLE_ROW_CENTER_ODD
+                val dataStr = mov.criadoEm?.toDate()?.let(sdf::format).orEmpty().ifBlank { "—" }
+                val autor = mov.usuarioNome.ifBlank { mov.usuarioEmail }.ifBlank { "—" }
+                sb.append("""<row r="$rowIdx">""")
+                appendStringCell(sb, rowIdx, 0, dataStr, centerStyle)
+                appendStringCell(sb, rowIdx, 1, mov.tipoEnum.label, centerStyle)
+                appendStringCell(sb, rowIdx, 2, mov.enderecoOrigem.ifBlank { "—" }, centerStyle)
+                appendStringCell(sb, rowIdx, 3, mov.enderecoDestino.ifBlank { "—" }, centerStyle)
+                appendStringCell(sb, rowIdx, 4, mov.sku.ifBlank { "—" }, centerStyle)
+                appendStringCell(sb, rowIdx, 5, mov.produtoNome.ifBlank { "—" }, textStyle)
+                appendStringCell(sb, rowIdx, 6, "${formatQuantidadeWms(mov.quantidade)} ${mov.unidade}", centerStyle)
+                appendStringCell(sb, rowIdx, 7, autor, textStyle)
+                appendStringCell(sb, rowIdx, 8, mov.observacao, textStyle)
+                sb.append("</row>")
+                rowIdx++
+            }
+        }
+        sb.append("</sheetData><mergeCells count=\"${merges.size}\">")
+        merges.forEach { sb.append("""<mergeCell ref="$it"/>""") }
+        sb.append("""</mergeCells><pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>""")
+        return sb.toString()
+    }
 }
+

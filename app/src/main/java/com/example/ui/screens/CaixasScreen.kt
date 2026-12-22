@@ -104,7 +104,7 @@ fun CaixasScreen(
     val ruasState by viewModel.ruasResumoState.collectAsStateWithLifecycle()
     val catalogoProdutos by viewModel.produtosCatalogo.collectAsStateWithLifecycle()
     val categoriasDisponiveis by viewModel.categoriasDisponiveis.collectAsStateWithLifecycle()
-    val movimentacoesCaixas by viewModel.movimentacoesCaixas.collectAsStateWithLifecycle()
+    val movimentacoesCaixas by viewModel.movimentacoesCaixasVisiveis.collectAsStateWithLifecycle()
     val contasConectadas by viewModel.contasConectadas.collectAsStateWithLifecycle()
     val isAdminOrDev by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
     val estoqueCaixasExportState by viewModel.estoqueCaixasExportState.collectAsStateWithLifecycle()
@@ -113,14 +113,7 @@ fun CaixasScreen(
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-    val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
     val stockSyncMessage by viewModel.stockSyncMessage.collectAsStateWithLifecycle()
-
-    LaunchedEffect(syncCompletedEvent) {
-        if (syncCompletedEvent > 0L) {
-            snackbarHostState.showSnackbar("Dados sincronizados com o banco de dados.")
-        }
-    }
 
     LaunchedEffect(stockSyncMessage) {
         val msg = stockSyncMessage
@@ -328,18 +321,7 @@ fun CaixasScreen(
             WindowInsets.safeDrawing
         },
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .then(
-                        if (excludeBottomWindowInsetsForFloatingBar) {
-                            Modifier.navigationBarsPadding()
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .padding(bottom = bottomOverlayPadding),
-            )
+            SnackbarHost(hostState = snackbarHostState)
         },
         topBar = {
             TopAppBar(

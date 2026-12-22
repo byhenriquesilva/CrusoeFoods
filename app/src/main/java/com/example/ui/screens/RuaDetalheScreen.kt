@@ -95,17 +95,10 @@ fun RuaDetalheScreen(
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-    val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
     val stockSyncMessage by viewModel.stockSyncMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(syncCompletedEvent) {
-        if (syncCompletedEvent > 0L) {
-            snackbarHostState.showSnackbar("Dados sincronizados com o banco de dados.")
-        }
-    }
 
     LaunchedEffect(stockSyncMessage) {
         val msg = stockSyncMessage

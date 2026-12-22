@@ -29,9 +29,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Warehouse
 import androidx.compose.material.icons.outlined.Workspaces
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -432,16 +436,18 @@ fun DevRecoveryScreen(
                                     label = { Text("Todos") },
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 )
-                                EntidadeAuditoria.entries.forEach { ent ->
-                                    FilterChip(
-                                        selected = filtroEntidade == ent,
-                                        onClick = {
-                                            filtroEntidade = if (filtroEntidade == ent) null else ent
-                                        },
-                                        label = { Text(ent.label) },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    )
-                                }
+                                EntidadeAuditoria.entries
+                                    .filter { it != EntidadeAuditoria.VAGA_WMS && it != EntidadeAuditoria.CONTA }
+                                    .forEach { ent ->
+                                        FilterChip(
+                                            selected = filtroEntidade == ent,
+                                            onClick = {
+                                                filtroEntidade = if (filtroEntidade == ent) null else ent
+                                            },
+                                            label = { Text(ent.label) },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        )
+                                    }
                             } else {
                                 FilterChip(
                                     selected = filtroAcao == null,
@@ -1006,19 +1012,27 @@ private fun AuditoriaCard(
     onReverterClick: () -> Unit,
 ) {
     val badgeBg = when (entry.acaoEnum) {
-        AcaoAuditoria.EXCLUSAO -> MaterialTheme.colorScheme.errorContainer
+        AcaoAuditoria.EXCLUSAO, AcaoAuditoria.BLOQUEIO -> MaterialTheme.colorScheme.errorContainer
         AcaoAuditoria.EDICAO -> MaterialTheme.colorScheme.tertiaryContainer
-        AcaoAuditoria.RESTAURACAO -> MaterialTheme.colorScheme.primaryContainer
+        AcaoAuditoria.RESTAURACAO, AcaoAuditoria.CRIACAO -> MaterialTheme.colorScheme.primaryContainer
+        AcaoAuditoria.DUPLICACAO, AcaoAuditoria.TRANSFERENCIA, AcaoAuditoria.MOVIMENTACAO ->
+            MaterialTheme.colorScheme.secondaryContainer
     }
     val badgeFg = when (entry.acaoEnum) {
-        AcaoAuditoria.EXCLUSAO -> MaterialTheme.colorScheme.onErrorContainer
+        AcaoAuditoria.EXCLUSAO, AcaoAuditoria.BLOQUEIO -> MaterialTheme.colorScheme.onErrorContainer
         AcaoAuditoria.EDICAO -> MaterialTheme.colorScheme.onTertiaryContainer
-        AcaoAuditoria.RESTAURACAO -> MaterialTheme.colorScheme.onPrimaryContainer
+        AcaoAuditoria.RESTAURACAO, AcaoAuditoria.CRIACAO -> MaterialTheme.colorScheme.onPrimaryContainer
+        AcaoAuditoria.DUPLICACAO, AcaoAuditoria.TRANSFERENCIA, AcaoAuditoria.MOVIMENTACAO ->
+            MaterialTheme.colorScheme.onSecondaryContainer
     }
     val actionIcon = when (entry.acaoEnum) {
+        AcaoAuditoria.CRIACAO -> Icons.Outlined.AddCircleOutline
         AcaoAuditoria.EXCLUSAO -> Icons.Outlined.DeleteOutline
         AcaoAuditoria.EDICAO -> Icons.Outlined.Edit
         AcaoAuditoria.RESTAURACAO -> Icons.Outlined.Restore
+        AcaoAuditoria.DUPLICACAO -> Icons.Outlined.ContentCopy
+        AcaoAuditoria.TRANSFERENCIA, AcaoAuditoria.MOVIMENTACAO -> Icons.Outlined.SwapHoriz
+        AcaoAuditoria.BLOQUEIO -> Icons.Outlined.Block
     }
 
     Surface(
@@ -1285,6 +1299,8 @@ private fun entidadeIcon(entidade: EntidadeAuditoria): ImageVector = when (entid
     EntidadeAuditoria.MOVIMENTACAO -> Icons.Outlined.SwapHoriz
     EntidadeAuditoria.RUA -> Icons.Outlined.Workspaces
     EntidadeAuditoria.CAIXA -> Icons.Outlined.Inventory2
+    EntidadeAuditoria.PORTA_PALETE -> Icons.Outlined.Warehouse
+    EntidadeAuditoria.VAGA_WMS -> Icons.Outlined.Warehouse
     EntidadeAuditoria.PRODUTO -> Icons.Outlined.Inventory2
     EntidadeAuditoria.CATEGORIA -> Icons.Outlined.Category
     EntidadeAuditoria.SETOR -> Icons.Outlined.Workspaces

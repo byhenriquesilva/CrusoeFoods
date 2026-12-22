@@ -31,6 +31,7 @@ import androidx.navigation.navArgument
 import com.example.auth.authStateFlow
 import com.example.auth.configureAppCheck
 import com.example.auth.signOut
+import com.example.data.repository.PortaPaleteRepository
 import com.example.data.repository.TurnoLogRepository
 import com.example.data.sync.isDeviceOnline
 import com.example.data.sync.observeNetworkOnline
@@ -39,6 +40,7 @@ import com.example.ui.components.AdaptiveMainNavigationShell
 import com.example.ui.components.AppNavTab
 import com.example.ui.components.SmoothTabTransitionHost
 import com.example.data.model.EstadoAcessoConta
+import com.example.data.model.ModuloWms
 import com.example.ui.screens.AccessGateScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CaixasScreen
@@ -51,7 +53,9 @@ import com.example.ui.screens.RegistroDetalheScreen
 import com.example.ui.screens.RegistrosListScreen
 import com.example.ui.screens.RuaDetalheScreen
 import com.example.ui.theme.TurnoLogTheme
+import com.example.ui.viewmodel.RotulosWmsViewModel
 import com.example.ui.viewmodel.TurnoLogViewModel
+import com.example.ui.wms.RotulosWmsScreen
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -172,6 +176,53 @@ private fun AuthenticatedApp(
         return
     }
 
+    val wmsViewModel: RotulosWmsViewModel = viewModel(
+        key = "wms_${currentUserId}",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                RotulosWmsViewModel(
+                    repository = PortaPaleteRepository(
+                        db = db,
+                        auth = Firebase.auth,
+                        isOnlineProvider = { isDeviceOnline(app) },
+                        modulo = ModuloWms.ROTULOS,
+                    ),
+                )
+            }
+        },
+    )
+    val insumosWmsViewModel: RotulosWmsViewModel = viewModel(
+        key = "wms_insumos_${currentUserId}",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                RotulosWmsViewModel(
+                    repository = PortaPaleteRepository(
+                        db = db,
+                        auth = Firebase.auth,
+                        isOnlineProvider = { isDeviceOnline(app) },
+                        modulo = ModuloWms.INSUMOS,
+                    ),
+                )
+            }
+        },
+    )
+    val catalogoProdutos by viewModel.produtosCatalogo.collectAsStateWithLifecycle()
+    val categoriasDisponiveis by viewModel.categoriasDisponiveis.collectAsStateWithLifecycle()
+    val canManageStructures by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+
     val navController = rememberNavController()
     var selectedTab by rememberSaveable { mutableStateOf(AppNavTab.REGISTROS) }
 
@@ -231,6 +282,34 @@ private fun AuthenticatedApp(
                             onAbrirRuaClick = { ruaId ->
                                 navController.navigate("rua_detalhe/$ruaId")
                             },
+                            bottomOverlayPadding = bottomOverlayPadding,
+                            excludeBottomWindowInsetsForFloatingBar = !useNavigationRail,
+                        )
+                    },
+                    rotulosContent = {
+                        RotulosWmsScreen(
+                            wmsViewModel = wmsViewModel,
+                            catalogoProdutos = catalogoProdutos,
+                            categorias = categoriasDisponiveis,
+                            modulo = ModuloWms.ROTULOS,
+                            canManageStructures = canManageStructures,
+                            isOnline = isOnline,
+                            pendingSyncCount = pendingSyncCount,
+                            isSyncing = isSyncing,
+                            bottomOverlayPadding = bottomOverlayPadding,
+                            excludeBottomWindowInsetsForFloatingBar = !useNavigationRail,
+                        )
+                    },
+                    insumosContent = {
+                        RotulosWmsScreen(
+                            wmsViewModel = insumosWmsViewModel,
+                            catalogoProdutos = catalogoProdutos,
+                            categorias = categoriasDisponiveis,
+                            modulo = ModuloWms.INSUMOS,
+                            canManageStructures = canManageStructures,
+                            isOnline = isOnline,
+                            pendingSyncCount = pendingSyncCount,
+                            isSyncing = isSyncing,
                             bottomOverlayPadding = bottomOverlayPadding,
                             excludeBottomWindowInsetsForFloatingBar = !useNavigationRail,
                         )

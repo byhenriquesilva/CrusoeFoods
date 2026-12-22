@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -63,6 +64,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -124,7 +126,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -301,10 +306,32 @@ fun PalletScannerDialog(
         hasCameraPermission = granted
     }
 
+    val hostView = LocalView.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+
+    fun dismissSoftKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        runCatching {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+        }
+    }
+
     LaunchedEffect(Unit) {
+        dismissSoftKeyboard()
         if (!hasCameraPermission && !permissionRequestedOnce) {
             permissionRequestedOnce = true
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0) {
+            dismissSoftKeyboard()
         }
     }
 
@@ -1235,6 +1262,10 @@ fun PalletScannerDialog(
                 val window = (dialogView.parent as? DialogWindowProvider)?.window
                 if (window != null) {
                     WindowCompat.setDecorFitsSystemWindows(window, false)
+                    window.setSoftInputMode(
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                    )
                     window.setLayout(
                         WindowManager.LayoutParams.MATCH_PARENT,
                         WindowManager.LayoutParams.MATCH_PARENT,

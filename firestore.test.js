@@ -1526,3 +1526,287 @@ test("New account authorization & revocation gate: PENDENTE, RECUSADO retry loop
   await assertSucceeds(newDb.doc(`users/${NEW_UID}/registros_diarios/reg_ok`).get());
 });
 
+test("WMS /porta_paletes, /vagas and /movimentacoes_wms: structure permissions, slot operations, occupied delete protection, and immutable logs", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const devDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const pastNow = new Date(Date.now() - 1000);
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("porta_paletes").get());
+
+  // Regular USUARIO cannot create porta_palete structure
+  await assertFails(
+    aliceDb.doc("porta_paletes/pp_02").set({
+      userId: ALICE_UID,
+      numero: 2,
+      nome: "Corredor B",
+      quantidadeColunas: 4,
+      quantidadeNiveis: 3,
+      vagasPorPosicao: 2,
+      corMontantesHex: "#1E40AF",
+      corLongarinasHex: "#F97316",
+      vagasOcupadasCount: 0,
+      vagasBloqueadasCount: 0,
+      criadoEm: pastNow,
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // DEV creates porta_palete structure and slots
+  await assertSucceeds(
+    devDb.doc("porta_paletes/pp_02").set({
+      userId: ADMIN_UID,
+      numero: 2,
+      nome: "Corredor B — Motores e Elétrica",
+      quantidadeColunas: 4,
+      quantidadeNiveis: 3,
+      vagasPorPosicao: 2,
+      corMontantesHex: "#1E40AF",
+      corLongarinasHex: "#F97316",
+      vagasOcupadasCount: 0,
+      vagasBloqueadasCount: 0,
+      criadoEm: pastNow,
+      atualizadoEm: pastNow,
+    })
+  );
+  await assertSucceeds(
+    devDb.doc("porta_paletes/pp_02/vagas/pos_01_1_a").set({
+      userId: ADMIN_UID,
+      portaPaleteId: "pp_02",
+      numeroPP: 2,
+      colunaY: 1,
+      nivelZ: 1,
+      vagaCodigo: "A",
+      enderecoPosicao: "2-01-1",
+      enderecoCompleto: "2-01-1-A",
+      status: "LIVRE",
+      produtoNome: "",
+      sku: "",
+      quantidade: 0,
+      unidade: "UN",
+      lote: "",
+      atualizadoEm: pastNow,
+    })
+  );
+  await assertSucceeds(
+    devDb.doc("porta_paletes/pp_02/vagas/pos_04_3_b").set({
+      userId: ADMIN_UID,
+      portaPaleteId: "pp_02",
+      numeroPP: 2,
+      colunaY: 4,
+      nivelZ: 3,
+      vagaCodigo: "B",
+      enderecoPosicao: "2-04-3",
+      enderecoCompleto: "2-04-3-B",
+      status: "LIVRE",
+      produtoNome: "",
+      sku: "",
+      quantidade: 0,
+      unidade: "UN",
+      lote: "",
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // Authorized USUARIO can read structures, list slots, and run collectionGroup search
+  await assertSucceeds(aliceDb.collection("porta_paletes").get());
+  await assertSucceeds(aliceDb.collectionGroup("vagas").get());
+
+  // Authorized USUARIO can occupy a free slot and update parent counter ONLY
+  await assertSucceeds(
+    aliceDb.doc("porta_paletes/pp_02/vagas/pos_01_1_a").update({
+      status: "OCUPADA",
+      produtoNome: "Motor Elétrico 5CV",
+      sku: "MOT-500",
+      quantidade: 12,
+      unidade: "UN",
+      lote: "L2026-B",
+      atualizadoEm: pastNow,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.doc("porta_paletes/pp_02").update({
+      vagasOcupadasCount: 1,
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // Authorized USUARIO cannot resize structure or rename porta_palete
+  await assertFails(
+    aliceDb.doc("porta_paletes/pp_02").update({
+      quantidadeColunas: 2,
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // Even DEV cannot physically delete an OCUPADA slot directly via Firestore rules
+  await assertFails(devDb.doc("porta_paletes/pp_02/vagas/pos_01_1_a").delete());
+
+  // DEV can physically delete a LIVRE excess slot during safe structure shrink
+  await assertSucceeds(devDb.doc("porta_paletes/pp_02/vagas/pos_04_3_b").delete());
+
+  // Immutable WMS movement log
+  await assertSucceeds(
+    aliceDb.doc("movimentacoes_wms/mov_wms_1").set({
+      userId: ALICE_UID,
+      tipo: "ENTRADA",
+      portaPaleteDestinoId: "pp_02",
+      enderecoDestino: "2-01-1-A",
+      sku: "MOT-500",
+      produtoNome: "Motor Elétrico 5CV",
+      quantidade: 12,
+      unidade: "UN",
+      lote: "L2026-B",
+      criadoEm: pastNow,
+    })
+  );
+  await assertFails(
+    aliceDb.doc("movimentacoes_wms/mov_wms_1").update({ quantidade: 999 })
+  );
+  await assertFails(aliceDb.doc("movimentacoes_wms/mov_wms_1").delete());
+
+  // INSUMOS module rack with same number X=2 does not conflict with ROTULOS pp_02
+  await assertSucceeds(
+    devDb.doc("porta_paletes/ins_pp_02").set({
+      userId: ADMIN_UID,
+      modulo: "INSUMOS",
+      numero: 2,
+      nome: "Corredor Insumos A",
+      quantidadeColunas: 3,
+      quantidadeNiveis: 2,
+      vagasPorPosicao: 2,
+      corMontantesHex: "#15803D",
+      corLongarinasHex: "#22C55E",
+      vagasOcupadasCount: 0,
+      vagasBloqueadasCount: 0,
+      criadoEm: pastNow,
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // Invalid modulo value must fail
+  await assertFails(
+    devDb.doc("porta_paletes/bad_pp_01").set({
+      userId: ADMIN_UID,
+      modulo: "INVALIDO",
+      numero: 9,
+      nome: "Teste",
+      quantidadeColunas: 1,
+      quantidadeNiveis: 1,
+      vagasPorPosicao: 1,
+      criadoEm: pastNow,
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // Soft-delete and DEV restore on porta_paletes
+  await assertSucceeds(
+    devDb.doc("porta_paletes/ins_pp_02").update({
+      excluido: true,
+      excluidoEm: pastNow,
+      excluidoPorUid: ADMIN_UID,
+      excluidoPorNome: "Dev",
+      excluidoPorEmail: ADMIN_EMAIL,
+      atualizadoEm: pastNow,
+    })
+  );
+  await assertSucceeds(
+    devDb.doc("porta_paletes/ins_pp_02").update({
+      excluido: false,
+      excluidoEm: null,
+      excluidoPorUid: "",
+      excluidoPorNome: "",
+      excluidoPorEmail: "",
+      atualizadoEm: pastNow,
+    })
+  );
+
+  // INSUMOS movement log accepts modulo='INSUMOS' and rejects invalid modulo
+  await assertSucceeds(
+    aliceDb.doc("movimentacoes_wms/mov_ins_1").set({
+      userId: ALICE_UID,
+      modulo: "INSUMOS",
+      tipo: "ENTRADA",
+      portaPaleteDestinoId: "ins_pp_02",
+      enderecoDestino: "2-01-1-A",
+      sku: "INS-01",
+      produtoNome: "Óleo de Soja",
+      quantidade: 50,
+      unidade: "L",
+      lote: "INS26",
+      criadoEm: pastNow,
+    })
+  );
+  await assertFails(
+    aliceDb.doc("movimentacoes_wms/mov_ins_bad").set({
+      userId: ALICE_UID,
+      modulo: "OUTRO",
+      tipo: "ENTRADA",
+      portaPaleteDestinoId: "ins_pp_02",
+      enderecoDestino: "2-01-1-A",
+      criadoEm: pastNow,
+    })
+  );
+});
+
+test("Expanded historico_auditoria accepts CRIACAO, DUPLICACAO, TRANSFERENCIA, MOVIMENTACAO, BLOQUEIO and WMS entities", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const devDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const pastNow = new Date(Date.now() - 1000);
+
+  const validEntries = [
+    { id: "aud_1", entidade: "PORTA_PALETE", acao: "CRIACAO" },
+    { id: "aud_2", entidade: "PORTA_PALETE", acao: "DUPLICACAO" },
+    { id: "aud_3", entidade: "VAGA_WMS", acao: "MOVIMENTACAO" },
+    { id: "aud_4", entidade: "VAGA_WMS", acao: "TRANSFERENCIA" },
+    { id: "aud_5", entidade: "VAGA_WMS", acao: "BLOQUEIO" },
+    { id: "aud_6", entidade: "CAIXA", acao: "TRANSFERENCIA" },
+    { id: "aud_7", entidade: "REGISTRO", acao: "CRIACAO" },
+  ];
+
+  for (const e of validEntries) {
+    await assertSucceeds(
+      aliceDb.doc(`historico_auditoria/${e.id}`).set({
+        userId: ALICE_UID,
+        entidade: e.entidade,
+        acao: e.acao,
+        docId: e.id,
+        docPath: `porta_paletes/${e.id}`,
+        titulo: `Evento ${e.id}`,
+        resumo: `Resumo ${e.acao}`,
+        criadoEm: pastNow,
+      })
+    );
+  }
+
+  // Regular user still cannot read or mutate historico_auditoria
+  await assertFails(aliceDb.collection("historico_auditoria").get());
+  await assertFails(aliceDb.doc("historico_auditoria/aud_1").update({ resumo: "Tampered" }));
+
+  // DEV can read all entries
+  await assertSucceeds(devDb.collection("historico_auditoria").get());
+
+  // Unknown action or entity must fail
+  await assertFails(
+    aliceDb.doc("historico_auditoria/aud_invalid").set({
+      userId: ALICE_UID,
+      entidade: "INVALIDA",
+      acao: "CRIACAO",
+      docId: "x",
+      docPath: "x/y",
+      titulo: "Bad",
+      resumo: "Bad",
+      criadoEm: pastNow,
+    })
+  );
+});
+
+
+

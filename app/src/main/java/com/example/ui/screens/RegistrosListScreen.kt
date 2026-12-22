@@ -141,6 +141,7 @@ import com.example.ui.components.RegistroResumoCard
 import com.example.ui.components.UpdateAvailableBanner
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.components.abrirPermissaoFontesDesconhecidasIntent
+import com.example.ui.components.formatIsoDateToBr
 import com.example.ui.components.instalarApkLocal
 import com.example.ui.components.isoDateToUtcMillis
 import com.example.ui.components.todayIsoDate
@@ -185,7 +186,6 @@ fun RegistrosListScreen(
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-    val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
     val contasConectadas by viewModel.contasConectadas.collectAsStateWithLifecycle()
     val selectedContaUserId by viewModel.selectedContaUserId.collectAsStateWithLifecycle()
     val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
@@ -193,12 +193,6 @@ fun RegistrosListScreen(
     val showUpdatePromptDialog by viewModel.showUpdatePromptDialog.collectAsStateWithLifecycle()
     val pendingApkInstall by viewModel.pendingApkInstall.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
-
-    LaunchedEffect(syncCompletedEvent) {
-        if (syncCompletedEvent > 0L) {
-            snackbarHostState.showSnackbar("Dados sincronizados com o banco de dados.")
-        }
-    }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showFiltrosSheet by remember { mutableStateOf(false) }
@@ -255,6 +249,7 @@ fun RegistrosListScreen(
     }
 
     var registroParaEditar by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
+    var abrirDataNoEditor by remember { mutableStateOf(false) }
     var registroParaExcluir by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
     var registroParaExportar by remember { mutableStateOf<RegistroDiarioResumo?>(null) }
     var showConsolidadoDialog by rememberSaveable { mutableStateOf(false) }
@@ -395,9 +390,11 @@ fun RegistrosListScreen(
             serverError = actionError,
             onDismiss = {
                 viewModel.clearActionError()
+                abrirDataNoEditor = false
                 registroParaEditar = null
             },
             onSubmit = { dataIso, turno, setor, salvarSeNovo ->
+                val dataMudou = dataIso != target.registro.dataReferencia
                 viewModel.atualizarRegistroDiario(
                     registroId = target.registro.id,
                     dataReferencia = dataIso,
@@ -405,12 +402,23 @@ fun RegistrosListScreen(
                     setor = setor,
                     salvarSetorSeNovo = salvarSeNovo,
                     ownerUserId = target.registro.userId.ifBlank { viewModel.currentUserId },
-                    onSuccess = { registroParaEditar = null },
+                    onSuccess = {
+                        abrirDataNoEditor = false
+                        registroParaEditar = null
+                        if (dataMudou) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "Data do registro atualizada para ${formatIsoDateToBr(dataIso)}."
+                                )
+                            }
+                        }
+                    },
                 )
             },
             setoresCadastrados = setoresCustomizados,
             categoriasDisponiveis = categoriasDisponiveis,
             canManageSetores = canManageOtherAccounts,
+            abrirDataAoAbrir = abrirDataNoEditor,
         )
     }
 
@@ -694,18 +702,7 @@ fun RegistrosListScreen(
             WindowInsets.safeDrawing
         },
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .then(
-                        if (excludeBottomWindowInsetsForFloatingBar) {
-                            Modifier.navigationBarsPadding()
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .padding(bottom = bottomOverlayPadding),
-            )
+            SnackbarHost(hostState = snackbarHostState)
         },
         topBar = {
             val visualizandoOutraConta = canManageOtherAccounts && selectedContaUserId != viewModel.currentUserId
@@ -1322,6 +1319,12 @@ fun RegistrosListScreen(
                                                     },
                                                     onEditarClick = {
                                                         viewModel.clearActionError()
+                                                        abrirDataNoEditor = false
+                                                        registroParaEditar = resumo
+                                                    },
+                                                    onEditarDataClick = {
+                                                        viewModel.clearActionError()
+                                                        abrirDataNoEditor = true
                                                         registroParaEditar = resumo
                                                     },
                                                     onExportarClick = {
@@ -1352,6 +1355,12 @@ fun RegistrosListScreen(
                                                 onAbrirRegistro = onAbrirRegistroClick,
                                                 onEditarRegistro = {
                                                     viewModel.clearActionError()
+                                                    abrirDataNoEditor = false
+                                                    registroParaEditar = it
+                                                },
+                                                onEditarDataRegistro = {
+                                                    viewModel.clearActionError()
+                                                    abrirDataNoEditor = true
                                                     registroParaEditar = it
                                                 },
                                                 onExportarRegistro = {
@@ -1381,6 +1390,12 @@ fun RegistrosListScreen(
                                                 onAbrirRegistro = onAbrirRegistroClick,
                                                 onEditarRegistro = {
                                                     viewModel.clearActionError()
+                                                    abrirDataNoEditor = false
+                                                    registroParaEditar = it
+                                                },
+                                                onEditarDataRegistro = {
+                                                    viewModel.clearActionError()
+                                                    abrirDataNoEditor = true
                                                     registroParaEditar = it
                                                 },
                                                 onExportarRegistro = {
@@ -1405,6 +1420,12 @@ fun RegistrosListScreen(
                                                 onAbrirRegistro = onAbrirRegistroClick,
                                                 onEditarRegistro = {
                                                     viewModel.clearActionError()
+                                                    abrirDataNoEditor = false
+                                                    registroParaEditar = it
+                                                },
+                                                onEditarDataRegistro = {
+                                                    viewModel.clearActionError()
+                                                    abrirDataNoEditor = true
                                                     registroParaEditar = it
                                                 },
                                                 onExportarRegistro = {
@@ -1433,6 +1454,7 @@ private fun SemanaExpandableCard(
     onExportarSemanaClick: () -> Unit,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onEditarDataRegistro: (RegistroDiarioResumo) -> Unit = {},
     onExportarRegistro: (RegistroDiarioResumo) -> Unit,
     onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
 ) {
@@ -1498,6 +1520,7 @@ private fun SemanaExpandableCard(
                                 showCreator = showCreator,
                                 onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
                                 onEditarClick = { onEditarRegistro(resumo) },
+                                onEditarDataClick = { onEditarDataRegistro(resumo) },
                                 onExportarClick = { onExportarRegistro(resumo) },
                                 onExcluirClick = { onExcluirRegistro(resumo) },
                             )
@@ -1517,6 +1540,7 @@ private fun MesExpandableCard(
     onExportarMesClick: () -> Unit,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onEditarDataRegistro: (RegistroDiarioResumo) -> Unit = {},
     onExportarRegistro: (RegistroDiarioResumo) -> Unit,
     onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
 ) {
@@ -1583,6 +1607,7 @@ private fun MesExpandableCard(
                                 showCreator = showCreator,
                                 onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
                                 onEditarClick = { onEditarRegistro(resumo) },
+                                onEditarDataClick = { onEditarDataRegistro(resumo) },
                                 onExportarClick = { onExportarRegistro(resumo) },
                                 onExcluirClick = { onExcluirRegistro(resumo) },
                             )
@@ -1602,6 +1627,7 @@ private fun AnoExpandableCard(
     onFocarMesClick: (Int, Int) -> Unit,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onEditarDataRegistro: (RegistroDiarioResumo) -> Unit = {},
     onExportarRegistro: (RegistroDiarioResumo) -> Unit,
     onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
 ) {
@@ -1661,6 +1687,7 @@ private fun AnoExpandableCard(
                                 onFocarMesClick = { onFocarMesClick(mesNoAno.year, mesNoAno.month) },
                                 onAbrirRegistro = onAbrirRegistro,
                                 onEditarRegistro = onEditarRegistro,
+                                onEditarDataRegistro = onEditarDataRegistro,
                                 onExportarRegistro = onExportarRegistro,
                                 onExcluirRegistro = onExcluirRegistro,
                             )
@@ -1679,6 +1706,7 @@ private fun MesNoAnoItem(
     onFocarMesClick: () -> Unit,
     onAbrirRegistro: (String, String) -> Unit,
     onEditarRegistro: (RegistroDiarioResumo) -> Unit,
+    onEditarDataRegistro: (RegistroDiarioResumo) -> Unit = {},
     onExportarRegistro: (RegistroDiarioResumo) -> Unit,
     onExcluirRegistro: (RegistroDiarioResumo) -> Unit,
 ) {
@@ -1762,6 +1790,7 @@ private fun MesNoAnoItem(
                                 showCreator = showCreator,
                                 onAbrirClick = { onAbrirRegistro(resumo.registro.userId, resumo.registro.id) },
                                 onEditarClick = { onEditarRegistro(resumo) },
+                                onEditarDataClick = { onEditarDataRegistro(resumo) },
                                 onExportarClick = { onExportarRegistro(resumo) },
                                 onExcluirClick = { onExcluirRegistro(resumo) },
                             )

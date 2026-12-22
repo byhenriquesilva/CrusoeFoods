@@ -66,7 +66,6 @@ import com.example.data.export.ConsolidatedExportScope
 import com.example.data.export.ConsolidatedRegistroEntry
 import com.example.data.export.ExcelReportWriter
 import com.example.data.export.ExportFormat
-import com.example.data.export.WordReportWriter
 import com.example.data.export.buildConsolidatedExportFileName
 import com.example.data.export.buildExportFileName
 import com.example.data.export.filtrarRegistrosParaConsolidado
@@ -74,7 +73,6 @@ import com.example.data.update.compareSemanticVersions
 import com.example.data.update.formatFileSizePtBr
 import com.example.data.update.isTrustedDownloadUrl
 import com.example.data.update.parseGitHubRepoSlug
-import com.example.ui.components.calcularDimensoesEnquadramentoScanner
 import com.example.ui.components.calcularDimensoesEnquadramentoScanner
 import com.example.ui.components.formatIsoDateToBr
 import com.example.ui.components.utcMillisToIsoDate
@@ -698,65 +696,6 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun wordReportWriter_geraDocumentoDocxValidoComTodasAsSecoes() {
-        val reg = RegistroDiario(
-            id = "reg_1",
-            dataReferencia = "2026-12-10",
-            turno = "2º Turno",
-            setor = "Cozinha",
-            criadoPorNome = "Henry Silva",
-        )
-        val movs = listOf(
-            Movimentacao(
-                id = "m1",
-                tipo = TipoMovimentacao.SAIDA.code,
-                sku = "2600040",
-                descricao = "CP RO-170 AT SOLIDO OLEO",
-                lote = "LO6-272",
-                quantidade = 6300L,
-                numeroPaletes = 1L,
-                numeroOrdem = "18",
-            ),
-            Movimentacao(
-                id = "m2",
-                tipo = TipoMovimentacao.SAIDA.code,
-                sku = "2600040",
-                descricao = "CP RO-170 AT SOLIDO OLEO",
-                lote = "LO6-273",
-                quantidade = 2700L,
-                numeroPaletes = 1L,
-                numeroOrdem = "19",
-            ),
-        )
-
-        val bytes = WordReportWriter.generate(reg, movs)
-        val entries = unzipXmlEntries(bytes)
-
-        assertTrue(entries.containsKey("[Content_Types].xml"))
-        assertTrue(entries.containsKey("_rels/.rels"))
-        assertTrue(entries.containsKey("word/_rels/document.xml.rels"))
-        assertTrue(entries.containsKey("word/styles.xml"))
-        assertTrue(entries.containsKey("word/document.xml"))
-
-        entries.forEach { (_, xml) -> assertValidXml(xml) }
-
-        val doc = entries.getValue("word/document.xml")
-        assertTrue(doc.contains("CRUSOÉ FOODS"))
-        assertTrue(doc.contains("TOTAIS POR PRODUTO (SKU)"))
-        assertTrue(doc.contains("RESUMO POR PRODUTO (SKU) E LOTE — SAÍDAS"))
-        assertTrue(doc.contains("SUBTOTAL SKU 2600040"))
-        assertTrue(doc.contains("9.000 un"))
-        assertTrue(doc.contains("6.300 un"))
-        assertTrue(doc.contains("2.700 un"))
-        assertTrue(doc.contains("SAÍDAS REGISTRADAS"))
-        assertTrue(doc.contains("RETORNOS REGISTRADOS"))
-        assertTrue(doc.contains("Nenhum retorno registrado neste dia."))
-        assertTrue(doc.contains("2600040"))
-        assertTrue(!doc.contains("Saldo Líquido"))
-        assertTrue(!doc.contains(">Lançamentos<"))
-    }
-
-    @Test
     fun buildExportFileName_sanitizaCaracteresEspeciaisEExtensao() {
         val reg = RegistroDiario(
             id = "r1",
@@ -767,10 +706,6 @@ class ExampleUnitTest {
         assertEquals(
             "Relatorio_2026-12-10_1o_Turno_Despaletizacao_Area_2.xlsx",
             buildExportFileName(reg, ExportFormat.EXCEL),
-        )
-        assertEquals(
-            "Relatorio_2026-12-10_1o_Turno_Despaletizacao_Area_2.docx",
-            buildExportFileName(reg, ExportFormat.WORD),
         )
     }
 

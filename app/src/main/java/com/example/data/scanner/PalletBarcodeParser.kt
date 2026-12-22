@@ -376,8 +376,8 @@ fun mergeScannedPalletWithHints(
     if (lote.isBlank() && barcode?.lote?.isNotBlank() == true) {
         lote = barcode.lote
     }
-    if (quantidade <= 0L && (barcode?.quantidade ?: 0L) > 0L) {
-        quantidade = barcode!!.quantidade
+    if (quantidade <= 0L && barcode != null && barcode.quantidade > 0L) {
+        quantidade = barcode.quantidade
     }
 
     var matchedCatalog = catalogoProdutos.firstOrNull {

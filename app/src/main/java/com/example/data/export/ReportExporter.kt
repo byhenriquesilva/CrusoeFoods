@@ -7,13 +7,20 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.example.data.model.ModuloWms
 import com.example.data.model.Movimentacao
 import com.example.data.model.MovimentacaoCaixa
+import com.example.data.model.MovimentacaoWms
+import com.example.data.model.PortaPaleteEstrutura
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RuaEstoqueResumo
+import com.example.data.model.VagaPortaPalete
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 object ReportExporter {
 
@@ -108,6 +115,47 @@ object ReportExporter {
                 ruasResumo = ruasResumo,
                 movimentacoes = movimentacoes,
                 contaEscopoLabel = contaEscopoLabel,
+            )
+
+            val shareDir = File(context.cacheDir, CACHE_EXPORTS_DIR).apply { mkdirs() }
+            cleanupOldCachedExports(shareDir, keepFileName = fileName)
+            val shareFile = File(shareDir, fileName)
+            shareFile.writeBytes(bytes)
+
+            val savedLabel = saveVisibleDeviceCopy(
+                context = context,
+                fileName = fileName,
+                mimeType = ExportFormat.EXCEL.mimeType,
+                bytes = bytes,
+            )
+
+            ExportedReportFile(
+                fileName = fileName,
+                savedLocationLabel = savedLabel,
+                shareFile = shareFile,
+                format = ExportFormat.EXCEL,
+            )
+        }
+    }
+
+    suspend fun exportWmsExcelToDevice(
+        context: Context,
+        modulo: ModuloWms,
+        portaPaletes: List<PortaPaleteEstrutura>,
+        rackAtual: PortaPaleteEstrutura?,
+        vagasDoRackAtual: List<VagaPortaPalete>,
+        movimentacoes: List<MovimentacaoWms>,
+    ): Result<ExportedReportFile> = withContext(Dispatchers.IO) {
+        runCatching {
+            val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
+            val modSlug = modulo.code.lowercase(Locale.ROOT)
+            val fileName = "WMS_${modSlug}_$stamp.xlsx"
+            val bytes = ExcelReportWriter.generateWmsReport(
+                modulo = modulo,
+                portaPaletes = portaPaletes,
+                vagasDoRackAtual = vagasDoRackAtual,
+                rackAtual = rackAtual,
+                movimentacoes = movimentacoes,
             )
 
             val shareDir = File(context.cacheDir, CACHE_EXPORTS_DIR).apply { mkdirs() }

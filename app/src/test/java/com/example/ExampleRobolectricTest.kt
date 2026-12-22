@@ -371,21 +371,22 @@ class ExampleRobolectricTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("offline_sync_banner").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Sem internet • 2 itens salvos localmente aguardando conexão")
+        composeTestRule.onNodeWithText("Offline • 2 pendentes")
             .assertIsDisplayed()
 
         // Conexão retorna: mostra status de envio
         online = true
         syncing = true
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Conectado • Enviando 2 itens para o banco...")
+        composeTestRule.onNodeWithText("Enviando 2...")
             .assertIsDisplayed()
 
-        // Envio concluído: banner some
+        // Envio concluído: exibe status discreto sincronizado
         pending = 0
         syncing = false
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("offline_sync_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Sincronizado")
+            .assertIsDisplayed()
     }
 
     @Test
@@ -1648,8 +1649,8 @@ class ExampleRobolectricTest {
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("exportar_excel_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("exportar_word_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("exportar_word_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("exportar_excel_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Relatório salvo no celular!").assertIsDisplayed()
@@ -2899,7 +2900,8 @@ class ExampleRobolectricTest {
 
                         com.example.ui.components.AppNavTab.CAIXAS,
                         com.example.ui.components.AppNavTab.ROTULOS,
-                        com.example.ui.components.AppNavTab.INSUMOS -> {
+                        com.example.ui.components.AppNavTab.INSUMOS,
+                        com.example.ui.components.AppNavTab.DEV -> {
                             com.example.ui.screens.EmConstrucaoScreen(
                                 tab = selectedTab,
                                 bottomOverlayPadding = bottomOverlayPadding,
@@ -3146,7 +3148,13 @@ class ExampleRobolectricTest {
                     com.example.ui.components.CaixaEstoqueFormBody(
                         ruasDisponiveis = listOf(rua1, rua2),
                         catalogoProdutos = listOf(
-                            ProdutoCatalogo(id = "p1", sku = "2600040", nomeItem = "Caixa Papelão 170g")
+                            ProdutoCatalogo(
+                                id = "p1",
+                                sku = "2600040",
+                                nomeItem = "Caixa Papelão 170g",
+                                categoriaId = com.example.data.model.TurnoLogDefaults.CAT_CAIXAS_ID,
+                                categoriaNome = "Caixas",
+                            )
                         ),
                         isSubmitting = false,
                         serverError = null,

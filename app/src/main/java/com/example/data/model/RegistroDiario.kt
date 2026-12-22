@@ -40,6 +40,7 @@ data class RegistroDiarioResumo(
     val registro: RegistroDiario,
     val saidasCount: Int = 0,
     val retornosCount: Int = 0,
+    val activeMovimentacaoIds: Set<String> = emptySet(),
 ) {
     val hasSaidas: Boolean get() = saidasCount > 0
     val hasRetornos: Boolean get() = retornosCount > 0

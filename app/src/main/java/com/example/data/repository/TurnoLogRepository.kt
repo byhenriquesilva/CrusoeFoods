@@ -19,6 +19,7 @@ import com.example.data.model.Movimentacao
 import com.example.data.model.MovimentacaoCaixa
 import com.example.data.model.PalletDetails
 import com.example.data.model.PlanoBaixaEstoque
+import com.example.data.model.PortaPaleteEstrutura
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroAuditoria
 import com.example.data.model.RegistroDiario
@@ -456,6 +457,7 @@ class TurnoLogRepository(
                             registro = reg,
                             saidasCount = movs.count { it.tipo == TipoMovimentacao.SAIDA.code },
                             retornosCount = movs.count { it.tipo == TipoMovimentacao.RETORNO.code },
+                            activeMovimentacaoIds = movs.mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet(),
                         )
                     }
                 }
@@ -878,6 +880,15 @@ class TurnoLogRepository(
                 payload["criadoPorEmail"] = autorEmail
             }
             commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.RUA,
+                acao = AcaoAuditoria.CRIACAO,
+                docId = docRef.id,
+                docPath = docRef.path,
+                titulo = trimmedNome,
+                resumo = "Rua criada no estoque de caixas${if (trimmedObs.isNotBlank()) " • $trimmedObs" else ""}",
+                dadosNovos = mapOf("nome" to trimmedNome, "observacao" to trimmedObs),
+            )
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -1070,6 +1081,22 @@ class TurnoLogRepository(
                 ruaDestinoNome = ruaNome,
                 observacao = trimmedObs.ifBlank { "Entrada manual no estoque" },
             )
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.CAIXA,
+                acao = AcaoAuditoria.CRIACAO,
+                docId = docRef.id,
+                docPath = docRef.path,
+                parentId = ruaId,
+                titulo = "$trimmedSku • $trimmedDesc",
+                resumo = "Entrada manual na rua $ruaNome: $quantidade un ($coercedPaletes palete(s)) • Lote: ${trimmedLote.ifBlank { "—" }}",
+                dadosNovos = mapOf(
+                    "sku" to trimmedSku,
+                    "descricao" to trimmedDesc,
+                    "lote" to trimmedLote,
+                    "quantidade" to quantidade,
+                    "numeroPaletes" to coercedPaletes,
+                ),
+            )
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -1182,6 +1209,15 @@ class TurnoLogRepository(
                 ruaDestinoId = ruaId,
                 ruaDestinoNome = ruaNome,
                 observacao = trimmedObs.ifBlank { "Entrada de $quantidadePaletesLote paletes ($quantidade un/palete)" },
+            )
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.CAIXA,
+                acao = AcaoAuditoria.CRIACAO,
+                docId = docIds.firstOrNull().orEmpty().ifBlank { ruaId },
+                docPath = caixasColRef.path,
+                parentId = ruaId,
+                titulo = "$trimmedSku • $trimmedDesc",
+                resumo = "Entrada em lote na rua $ruaNome: $quantidadePaletesLote palete(s) × $quantidade un",
             )
             Result.success(docIds)
         } catch (e: CancellationException) {
@@ -1503,6 +1539,15 @@ class TurnoLogRepository(
                 ruaDestinoNome = destinoRuaNome,
                 observacao = "Transferência de $origemRuaNome para $destinoRuaNome",
             )
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.CAIXA,
+                acao = AcaoAuditoria.TRANSFERENCIA,
+                docId = caixaId,
+                docPath = origemCaixaRef.path,
+                parentId = destinoRuaId,
+                titulo = "${caixa.sku} • ${caixa.descricao}",
+                resumo = "Palete transferido: $origemRuaNome → $destinoRuaNome (${caixa.quantidade} un)",
+            )
             Result.success(destinoRuaNome)
         } catch (e: CancellationException) {
             throw e
@@ -1560,6 +1605,20 @@ class TurnoLogRepository(
         )
         return try {
             commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.REGISTRO,
+                acao = AcaoAuditoria.CRIACAO,
+                docId = docRef.id,
+                docPath = docRef.path,
+                ownerUserId = uid,
+                titulo = "$trimmedData • $trimmedTurno",
+                resumo = "Registro diário criado no setor $trimmedSetor",
+                dadosNovos = mapOf(
+                    "dataReferencia" to trimmedData,
+                    "turno" to trimmedTurno,
+                    "setor" to trimmedSetor,
+                ),
+            )
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -2307,6 +2366,24 @@ class TurnoLogRepository(
                 }
             }
 
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.MOVIMENTACAO,
+                acao = AcaoAuditoria.CRIACAO,
+                docId = docRef.id,
+                docPath = docRef.path,
+                parentId = registroDiarioId,
+                ownerUserId = targetUid,
+                titulo = "${if (tipo == TipoMovimentacao.RETORNO) "Retorno" else "Saída"} • $trimmedSku",
+                resumo = "$trimmedDesc • $quantidade un ($numeroPaletes palete(s)) • Lote: ${trimmedLote.ifBlank { "—" }} • $regSetor ($regTurno $regData)",
+                dadosNovos = mapOf(
+                    "tipo" to tipo.code,
+                    "sku" to trimmedSku,
+                    "descricao" to trimmedDesc,
+                    "lote" to trimmedLote,
+                    "quantidade" to quantidade,
+                    "numeroPaletes" to numeroPaletes,
+                ),
+            )
             Result.success(stockResult)
         } catch (e: CancellationException) {
             throw e
@@ -2577,7 +2654,7 @@ class TurnoLogRepository(
             snap.toObjects(
                 Movimentacao::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).sortedByDescending { it.lancadoEm ?: Timestamp(0, 0) }
+            ).filter { !it.excluido }.sortedByDescending { it.lancadoEm ?: Timestamp(0, 0) }
         }.getOrDefault(emptyList())
     }
 
@@ -2706,6 +2783,19 @@ class TurnoLogRepository(
                 payload["categoriaNome"] = trimmedCatNome
             }
             commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.PRODUTO,
+                acao = AcaoAuditoria.CRIACAO,
+                docId = docRef.id,
+                docPath = docRef.path,
+                titulo = "$trimmedSku • $trimmedNome",
+                resumo = "Produto cadastrado${if (trimmedCatNome.isNotBlank()) " na categoria $trimmedCatNome" else ""}",
+                dadosNovos = mapOf(
+                    "sku" to trimmedSku,
+                    "nomeItem" to trimmedNome,
+                    "categoriaNome" to trimmedCatNome,
+                ),
+            )
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -2969,6 +3059,15 @@ class TurnoLogRepository(
                 "atualizadoEm" to FieldValue.serverTimestamp(),
             )
             commitWriteOfflineSafe(docRef.set(payload), OperationType.CREATE, docRef.path)
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.CATEGORIA,
+                acao = AcaoAuditoria.CRIACAO,
+                docId = docRef.id,
+                docPath = docRef.path,
+                titulo = trimmedNome,
+                resumo = "Categoria criada${if (contaEstoqueCaixas) " (contabiliza estoque de caixas)" else ""}",
+                dadosNovos = mapOf("nome" to trimmedNome, "contaEstoqueCaixas" to contaEstoqueCaixas),
+            )
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -3256,6 +3355,15 @@ class TurnoLogRepository(
                     throw e
                 }
             }
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.SETOR,
+                acao = AcaoAuditoria.CRIACAO,
+                docId = docRef.id,
+                docPath = docRef.path,
+                titulo = trimmedNome,
+                resumo = "Setor criado (${cleanCategorias.size} categoria(s) permitida(s))",
+                dadosNovos = mapOf("nome" to trimmedNome),
+            )
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -4140,7 +4248,7 @@ class TurnoLogRepository(
             }
             val acaoAudit = when (novoStatus) {
                 StatusAcessoConta.AUTORIZADO -> AcaoAuditoria.RESTAURACAO
-                StatusAcessoConta.REVOGADO, StatusAcessoConta.RECUSADO -> AcaoAuditoria.EXCLUSAO
+                StatusAcessoConta.REVOGADO, StatusAcessoConta.RECUSADO -> AcaoAuditoria.BLOQUEIO
                 StatusAcessoConta.PENDENTE -> AcaoAuditoria.EDICAO
             }
             val targetLabel = fallbackNome.trim().ifBlank { fallbackEmail.trim() }.ifBlank { targetUserId }
@@ -4258,6 +4366,16 @@ class TurnoLogRepository(
                     )
                 }
             }
+            val targetLabel = fallbackNome.trim().ifBlank { fallbackEmail.trim() }.ifBlank { targetUserId }
+            registrarAuditoriaInterno(
+                entidade = EntidadeAuditoria.CONTA,
+                acao = AcaoAuditoria.EDICAO,
+                docId = targetUserId,
+                docPath = docRef.path,
+                titulo = "Cargo: $targetLabel",
+                resumo = "Cargo alterado para ${novoCargo.label} pelo painel DEV",
+                dadosNovos = mapOf("cargo" to novoCargo.code),
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -6046,11 +6164,34 @@ class TurnoLogRepository(
             }
             .catch { emit(emptyList()) }
 
+        val portaPaletesFlow = db.collection("porta_paletes").snapshots(MetadataChanges.INCLUDE)
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    val pp = doc.toObject(PortaPaleteEstrutura::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.copy(id = doc.id)
+                        ?: return@mapNotNull null
+                    if (!pp.excluido) return@mapNotNull null
+                    ItemExcluidoUi(
+                        idUnico = "PP_${doc.reference.path}",
+                        entidade = EntidadeAuditoria.PORTA_PALETE,
+                        docId = pp.id,
+                        docPath = doc.reference.path,
+                        titulo = "[${pp.resolvedModulo.label}] ${pp.displayTitulo}",
+                        subtitulo = "${pp.quantidadeColunas} col × ${pp.quantidadeNiveis} nív × ${pp.vagasPorPosicao} vagas (${pp.totalVagas} end.)",
+                        excluidoEm = pp.excluidoEm ?: pp.atualizadoEm,
+                        excluidoPorNome = pp.excluidoPorNome,
+                        excluidoPorEmail = pp.excluidoPorEmail,
+                        portaPalete = pp,
+                    )
+                }
+            }
+            .catch { emit(emptyList()) }
+
         val part1 = combine(registrosFlow, movsFlow, ruasFlow, caixasFlow) { r, m, ru, cx ->
             r + m + ru + cx
         }
-        val part2 = combine(produtosFlow, categoriasFlow, setoresFlow) { p, c, s ->
-            p + c + s
+        val part2 = combine(produtosFlow, categoriasFlow, setoresFlow, portaPaletesFlow) { p, c, s, pp ->
+            p + c + s + pp
         }
         emitAll(
             combine(part1, part2) { a, b ->
@@ -6226,6 +6367,30 @@ class TurnoLogRepository(
                 restorePayload["ruaDestinoId"] = ""
                 restorePayload["ruaDestinoNome"] = ""
                 restorePayload["caixaDestinoId"] = ""
+            }
+            if (item.entidade == EntidadeAuditoria.PORTA_PALETE && item.portaPalete != null) {
+                val targetModulo = item.portaPalete.resolvedModulo
+                val targetNum = item.portaPalete.numero
+                val activeConflict = runCatching {
+                    getQuerySnapshotOfflineSafe(db.collection("porta_paletes"))
+                        .documents
+                        .mapNotNull { doc ->
+                            doc.toObject(PortaPaleteEstrutura::class.java)?.copy(id = doc.id)
+                        }
+                        .any {
+                            !it.excluido &&
+                                it.id != item.docId &&
+                                it.resolvedModulo == targetModulo &&
+                                it.numero == targetNum
+                        }
+                }.getOrDefault(false)
+                if (activeConflict) {
+                    return Result.failure(
+                        IllegalStateException(
+                            "Já existe um porta-palete ativo com o número $targetNum em ${targetModulo.label}. Edite ou remova o atual antes de restaurar."
+                        )
+                    )
+                }
             }
             // Se for uma caixa cuja rua esteja oculta, restaura a rua também para ficar visível no estoque
             if (item.entidade == EntidadeAuditoria.CAIXA && item.parentId.isNotBlank() && isSafeDocId(item.parentId)) {

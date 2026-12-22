@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.MoreVert
@@ -49,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -130,7 +133,6 @@ fun RegistroDetalheScreen(
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-    val syncCompletedEvent by viewModel.syncCompletedEvent.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val canManageOtherAccounts by viewModel.canManageOtherAccounts.collectAsStateWithLifecycle()
     val continuousScanQueue by viewModel.continuousScanQueue.collectAsStateWithLifecycle()
@@ -140,12 +142,8 @@ fun RegistroDetalheScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(syncCompletedEvent) {
-        if (syncCompletedEvent > 0L) {
-            snackbarHostState.showSnackbar("Dados sincronizados com o banco de dados.")
-        }
-    }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
 
     LaunchedEffect(stockSyncMessage) {
         val msg = stockSyncMessage
@@ -186,6 +184,7 @@ fun RegistroDetalheScreen(
     var movimentacaoParaExcluir by remember { mutableStateOf<Movimentacao?>(null) }
     var showRegistroMenu by remember { mutableStateOf(false) }
     var showEditarRegistroSheet by remember { mutableStateOf(false) }
+    var abrirDataNoEditor by remember { mutableStateOf(false) }
     var showExportarDialog by remember { mutableStateOf(false) }
     var showExcluirRegistroDialog by remember { mutableStateOf(false) }
 
@@ -296,6 +295,8 @@ fun RegistroDetalheScreen(
                         if (isSetorDespaletizacao) {
                             IconButton(
                                 onClick = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
                                     viewModel.clearScanError()
                                     viewModel.clearActionError()
                                     showScannerDialog = true
@@ -329,8 +330,20 @@ fun RegistroDetalheScreen(
                                     onClick = {
                                         showRegistroMenu = false
                                         viewModel.clearActionError()
+                                        abrirDataNoEditor = false
                                         showEditarRegistroSheet = true
                                     },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Alterar data") },
+                                    leadingIcon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
+                                    onClick = {
+                                        showRegistroMenu = false
+                                        viewModel.clearActionError()
+                                        abrirDataNoEditor = true
+                                        showEditarRegistroSheet = true
+                                    },
+                                    modifier = Modifier.testTag("detalhe_registro_alterar_data"),
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Exportar") },
@@ -519,9 +532,11 @@ fun RegistroDetalheScreen(
                                     serverError = actionError,
                                     onDismiss = {
                                         viewModel.clearActionError()
+                                        abrirDataNoEditor = false
                                         showEditarRegistroSheet = false
                                     },
                                     onSubmit = { dataIso, turno, setor, salvarSeNovo ->
+                                        val dataMudou = dataIso != data.registro.dataReferencia
                                         viewModel.atualizarRegistroDiario(
                                             registroId = registroId,
                                             dataReferencia = dataIso,
@@ -529,12 +544,23 @@ fun RegistroDetalheScreen(
                                             setor = setor,
                                             salvarSetorSeNovo = salvarSeNovo,
                                             ownerUserId = activeOwnerUid,
-                                            onSuccess = { showEditarRegistroSheet = false },
+                                            onSuccess = {
+                                                abrirDataNoEditor = false
+                                                showEditarRegistroSheet = false
+                                                if (dataMudou) {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            "Data do registro atualizada para ${formatIsoDateToBr(dataIso)}."
+                                                        )
+                                                    }
+                                                }
+                                            },
                                         )
                                     },
                                     setoresCadastrados = setoresCadastrados,
                                     categoriasDisponiveis = categoriasDisponiveis,
                                     canManageSetores = canManageOtherAccounts,
+                                    abrirDataAoAbrir = abrirDataNoEditor,
                                 )
                             }
 
@@ -736,6 +762,11 @@ fun RegistroDetalheScreen(
                             MinimalRegistroHeader(
                                 registro = data.registro,
                                 showCreator = canManageOtherAccounts,
+                                onEditarDataClick = {
+                                    viewModel.clearActionError()
+                                    abrirDataNoEditor = true
+                                    showEditarRegistroSheet = true
+                                },
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                             )
 
@@ -1112,21 +1143,7 @@ fun RegistroDetalheScreen(
                 viewModel.atualizarDestinoSaidaItemContinuo(localId, destino)
             },
             onUpdateObservacao = { localId, obs ->
-                continuousScanQueue.firstOrNull { it.localId == localId }?.let { item ->
-                    viewModel.atualizarItemEscaneamentoContinuo(
-                        localId = item.localId,
-                        sku = item.sku,
-                        descricao = item.descricao,
-                        lote = item.lote,
-                        quantidade = item.quantidade,
-                        numeroPaletes = item.numeroPaletes,
-                        produtoId = item.produtoId,
-                        palletDetails = item.palletDetails,
-                        retornoRuaId = item.retornoRuaId,
-                        destinoSaida = item.destinoSaida,
-                        observacao = obs,
-                    )
-                }
+                viewModel.atualizarObservacaoItemContinuo(localId, obs)
             },
         )
     }
@@ -1174,6 +1191,7 @@ private fun filtrarSkusPorBusca(
 private fun MinimalRegistroHeader(
     registro: RegistroDiario,
     showCreator: Boolean = false,
+    onEditarDataClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -1193,14 +1211,32 @@ private fun MinimalRegistroHeader(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = "${formatIsoDateToBr(registro.dataReferencia)} • ${registro.turno}",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable(
+                            onClickLabel = "Alterar data do registro",
+                            onClick = onEditarDataClick,
+                        )
+                        .testTag("detalhe_registro_data_button"),
+                ) {
+                    Text(
+                        text = "${formatIsoDateToBr(registro.dataReferencia)} • ${registro.turno}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.CalendarMonth,
+                        contentDescription = "Alterar data do registro",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
                 Text(
                     text = registro.setor,
                     style = MaterialTheme.typography.titleMedium,

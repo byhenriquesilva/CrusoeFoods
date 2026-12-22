@@ -12,6 +12,7 @@ import com.example.data.export.ExportFormat
 import com.example.data.export.ExportedReportFile
 import com.example.data.export.ReportExporter
 import com.example.data.export.filtrarMovimentacoesCaixas
+import com.example.data.export.filtrarMovimentacoesCaixasVisiveis
 import com.example.data.model.ContaConectada
 import com.example.data.model.ContaConectadaResumo
 import com.example.data.model.DeletedRegistroSnapshot
@@ -549,6 +550,37 @@ class TurnoLogViewModel(
                 Log.w(TAG, "Error observing movimentacoes_caixas", root)
                 emit(emptyList())
             }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    val movimentacoesCaixasVisiveis: StateFlow<List<MovimentacaoCaixa>> =
+        combine(
+            movimentacoesCaixas,
+            ruasResumoState,
+            registrosResumoState,
+            canManageOtherAccounts,
+        ) { movs, ruasUi, regsUi, canManage ->
+            val ruasAtivas = (ruasUi as? UiState.Success)?.data ?: return@combine emptyList()
+            val regsAtivos = (regsUi as? UiState.Success)?.data ?: return@combine emptyList()
+            val activeRuaIds = ruasAtivas.filter { !it.rua.excluido }.map { it.rua.id }.toSet()
+            val activeRegIds = regsAtivos.filter { !it.registro.excluido }.map { it.registro.id }.toSet()
+            val activeMovKeys = regsAtivos
+                .filter { !it.registro.excluido }
+                .flatMap { resumo -> resumo.activeMovimentacaoIds.map { "${resumo.registro.id}|$it" } }
+                .toSet()
+            filtrarMovimentacoesCaixasVisiveis(
+                movimentacoes = movs,
+                activeRuaIds = activeRuaIds,
+                activeRegistroIds = activeRegIds,
+                activeMovimentacaoKeys = activeMovKeys,
+                currentUserId = currentUserId,
+                registrosIncluemTodasContas = canManage,
+            )
+        }
+            .distinctUntilChanged()
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -1560,7 +1592,7 @@ class TurnoLogViewModel(
         numeroPaletes: Long = 1L,
         produtoId: String = "",
         palletDetails: PalletDetails = PalletDetails(),
-        retornoRuaId: String = "",
+        retornoRuaId: String? = null,
         destinoSaida: DestinoSaida? = null,
         observacao: String? = null,
     ) {
@@ -1582,7 +1614,7 @@ class TurnoLogViewModel(
                         ),
                         produtoId = produtoId,
                         palletDetails = normalizedDetails,
-                        retornoRuaId = retornoRuaId.trim(),
+                        retornoRuaId = retornoRuaId?.trim() ?: item.retornoRuaId,
                         destinoSaida = destinoSaida ?: item.destinoSaida,
                         observacao = observacao?.trim()?.take(TurnoLogLimits.MAX_OBSERVACAO_LENGTH) ?: item.observacao,
                         status = ScanQueueStatus.READY,
@@ -1619,6 +1651,22 @@ class TurnoLogViewModel(
             list.map { item ->
                 if (item.localId == localId) {
                     item.copy(destinoSaida = destinoSaida)
+                } else {
+                    item
+                }
+            }
+        }
+    }
+
+    fun atualizarObservacaoItemContinuo(
+        localId: String,
+        observacao: String,
+    ) {
+        val cleaned = observacao.trim().take(TurnoLogLimits.MAX_OBSERVACAO_LENGTH)
+        _continuousScanQueue.update { list ->
+            list.map { item ->
+                if (item.localId == localId) {
+                    item.copy(observacao = cleaned)
                 } else {
                     item
                 }
@@ -3176,13 +3224,31 @@ class TurnoLogViewModel(
         contaEscopoLabel: String? = null,
     ) {
         if (_estoqueCaixasExportState.value is ExportUiState.Exporting) return
-        val ruas = (ruasResumoState.value as? UiState.Success)?.data.orEmpty()
-        val movsFiltradas = filtrarMovimentacoesCaixas(
+        val ruasAtivas = (ruasResumoState.value as? UiState.Success)?.data
+            ?.filter { !it.rua.excluido }
+            .orEmpty()
+        val regsAtivos = (registrosResumoState.value as? UiState.Success)?.data
+            ?.filter { !it.registro.excluido }
+        val activeRuaIds = ruasAtivas.map { it.rua.id }.toSet()
+        val activeRegIds = regsAtivos?.map { it.registro.id }?.toSet()
+        val activeMovKeys = regsAtivos?.flatMap { resumo ->
+            resumo.activeMovimentacaoIds.map { "${resumo.registro.id}|$it" }
+        }?.toSet()
+        val movsVisiveis = filtrarMovimentacoesCaixasVisiveis(
             movimentacoes = movimentacoesCaixas.value,
+            activeRuaIds = activeRuaIds,
+            activeRegistroIds = activeRegIds,
+            activeMovimentacaoKeys = activeMovKeys,
+            currentUserId = currentUserId,
+            registrosIncluemTodasContas = canManageOtherAccounts.value,
+        )
+        val movsFiltradas = filtrarMovimentacoesCaixas(
+            movimentacoes = movsVisiveis,
             scope = scope,
             anchorIso = anchorDateIso,
             targetContaUserId = targetContaUserId,
         )
+        val ruas = ruasAtivas
         _estoqueCaixasExportState.value = ExportUiState.Exporting
         viewModelScope.launch {
             try {
@@ -3218,12 +3284,16 @@ class TurnoLogViewModel(
         movimentacoesCarregadas: List<Movimentacao>? = null,
     ) {
         if (_exportState.value is ExportUiState.Exporting) return
+        if (registro.excluido) {
+            _exportState.value = ExportUiState.Error("Este registro foi excluído e não pode ser exportado.")
+            return
+        }
         val resolvedOwner = registro.userId.ifBlank { currentUserId }
         _exportState.value = ExportUiState.Exporting
         viewModelScope.launch {
             try {
                 val movsResult = if (movimentacoesCarregadas != null) {
-                    Result.success(movimentacoesCarregadas)
+                    Result.success(movimentacoesCarregadas.filter { !it.excluido })
                 } else {
                     repository.getMovimentacoes(registro.id, ownerUserId = resolvedOwner)
                 }
@@ -3232,7 +3302,7 @@ class TurnoLogViewModel(
                         err.localizedMessage ?: "Não foi possível carregar os movimentos do dia."
                     )
                     return@launch
-                }
+                }.filter { !it.excluido }
                 val exportResult = ReportExporter.exportRegistroReportToDevice(
                     context = context,
                     registro = registro,
@@ -3264,13 +3334,14 @@ class TurnoLogViewModel(
         contaEscopoLabel: String? = null,
     ) {
         if (_exportState.value is ExportUiState.Exporting) return
-        if (registrosAlvo.isEmpty()) {
+        val registrosVisiveis = registrosAlvo.filter { !it.registro.excluido }
+        if (registrosVisiveis.isEmpty()) {
             _exportState.value = ExportUiState.Error(
                 "Nenhum registro encontrado para consolidar neste período."
             )
             return
         }
-        val orderedRegistros = registrosAlvo.sortedWith(
+        val orderedRegistros = registrosVisiveis.sortedWith(
             compareBy<RegistroDiarioResumo> { it.registro.dataReferencia }
                 .thenBy { it.registro.turno }
                 .thenBy { it.registro.setor.trim().lowercase() }
@@ -3288,7 +3359,7 @@ class TurnoLogViewModel(
                                 ownerUserId = resolvedOwner,
                             ).getOrElse { err ->
                                 throw err
-                            }
+                            }.filter { !it.excluido }
                             ConsolidatedRegistroEntry(
                                 registro = reg,
                                 movimentacoes = movs,

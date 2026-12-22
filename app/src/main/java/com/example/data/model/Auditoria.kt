@@ -11,6 +11,8 @@ enum class EntidadeAuditoria(val code: String, val label: String) {
     MOVIMENTACAO("MOVIMENTACAO", "Lançamento"),
     RUA("RUA", "Rua de estoque"),
     CAIXA("CAIXA", "Palete / Caixa"),
+    PORTA_PALETE("PORTA_PALETE", "Porta-palete"),
+    VAGA_WMS("VAGA_WMS", "Vaga WMS"),
     PRODUTO("PRODUTO", "Produto"),
     CATEGORIA("CATEGORIA", "Categoria"),
     SETOR("SETOR", "Setor"),
@@ -23,9 +25,14 @@ enum class EntidadeAuditoria(val code: String, val label: String) {
 }
 
 enum class AcaoAuditoria(val code: String, val label: String) {
-    EXCLUSAO("EXCLUSAO", "Exclusão"),
+    CRIACAO("CRIACAO", "Criação"),
     EDICAO("EDICAO", "Alteração"),
-    RESTAURACAO("RESTAURACAO", "Restauração");
+    EXCLUSAO("EXCLUSAO", "Exclusão"),
+    RESTAURACAO("RESTAURACAO", "Restauração"),
+    DUPLICACAO("DUPLICACAO", "Duplicação"),
+    TRANSFERENCIA("TRANSFERENCIA", "Transferência"),
+    MOVIMENTACAO("MOVIMENTACAO", "Movimentação"),
+    BLOQUEIO("BLOQUEIO", "Bloqueio");
 
     companion object {
         fun fromCode(code: String?): AcaoAuditoria =
@@ -90,6 +97,7 @@ data class ItemExcluidoUi(
     val movimentacao: Movimentacao? = null,
     val rua: RuaEstoque? = null,
     val caixa: CaixaEstoque? = null,
+    val portaPalete: PortaPaleteEstrutura? = null,
     val produto: ProdutoCatalogo? = null,
     val categoria: CategoriaItem? = null,
     val setor: SetorCadastrado? = null,

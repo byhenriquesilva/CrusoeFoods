@@ -112,7 +112,9 @@ private fun buildProductConsolidatedRows(
 }
 
 fun buildReportSummaryMetrics(movimentacoes: List<Movimentacao>): ReportSummaryMetrics {
-    val sorted = movimentacoes.sortedWith(
+    val sorted = movimentacoes
+        .filter { !it.excluido }
+        .sortedWith(
         compareBy<Movimentacao> { if (it.tipo == TipoMovimentacao.SAIDA.code) 0 else 1 }
             .thenBy { it.sku.trim().uppercase() }
             .thenBy { it.lote.trim().uppercase() }
@@ -211,7 +213,10 @@ data class ConsolidatedReportMetrics(
 fun buildConsolidatedReportMetrics(
     entries: List<ConsolidatedRegistroEntry>,
 ): ConsolidatedReportMetrics {
-    val entriesOrdered = entries.sortedWith(
+    val entriesOrdered = entries
+        .filter { !it.registro.excluido }
+        .map { entry -> entry.copy(movimentacoes = entry.movimentacoes.filter { !it.excluido }) }
+        .sortedWith(
         compareBy<ConsolidatedRegistroEntry> { it.registro.dataReferencia }
             .thenBy { it.registro.turno }
             .thenBy { it.registro.setor.trim().lowercase() }
@@ -282,6 +287,7 @@ fun filtrarRegistrosParaConsolidado(
     val modo = scope.toPeriodoVisualizacao()
     return registros
         .filter { item ->
+            if (item.registro.excluido) return@filter false
             val matchesConta = contaFilter == null || item.registro.userId == contaFilter
             val matchesPeriodo = com.example.data.model.pertenceAoPeriodo(
                 dataIso = item.registro.dataReferencia,
@@ -486,6 +492,121 @@ internal fun formatReportWeekdayPtBr(timestamp: Timestamp?): String {
     return raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.forLanguageTag("pt-BR")) else it.toString() }
 }
 
+fun filtrarMovimentacoesCaixasVisiveis(
+    movimentacoes: List<com.example.data.model.MovimentacaoCaixa>,
+    activeRuaIds: Set<String>?,
+    activeRegistroIds: Set<String>?,
+    activeMovimentacaoKeys: Set<String>?,
+    currentUserId: String = "",
+    registrosIncluemTodasContas: Boolean = true,
+): List<com.example.data.model.MovimentacaoCaixa> {
+    // Pair explicit EXCLUSAO entries with matching earlier ENTRADA/RETORNO/AJUSTE on the same street
+    // so deleted test pallets inside a still-active street do not appear in user spreadsheets.
+    val exclusoes = movimentacoes
+        .filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.EXCLUSAO }
+        .sortedBy { it.criadoEm?.seconds ?: 0L }
+
+    val candidatasCancelamento = movimentacoes
+        .filter {
+            it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.ENTRADA ||
+                it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.RETORNO ||
+                it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.AJUSTE
+        }
+        .sortedByDescending { it.criadoEm?.seconds ?: 0L }
+
+    val cancelledIds = mutableSetOf<String>()
+    val cancelledKeyCounts = mutableMapOf<String, Int>()
+    for (exc in exclusoes) {
+        val ruaExc = exc.ruaOrigemId.trim()
+        val skuExc = exc.sku.trim().uppercase()
+        val loteExc = exc.lote.trim().uppercase()
+        val excSec = exc.criadoEm?.seconds ?: Long.MAX_VALUE
+        val matched = candidatasCancelamento.firstOrNull { cand ->
+            val candSec = cand.criadoEm?.seconds ?: 0L
+            cand.id.isNotBlank() &&
+                cand.id !in cancelledIds &&
+                cand.ruaDestinoId.trim() == ruaExc &&
+                cand.sku.trim().uppercase() == skuExc &&
+                cand.lote.trim().uppercase() == loteExc &&
+                cand.quantidade == exc.quantidade &&
+                candSec <= excSec
+        }
+        if (matched != null && matched.id.isNotBlank()) {
+            cancelledIds.add(matched.id)
+        } else if (ruaExc.isNotBlank() && skuExc.isNotBlank()) {
+            val fallbackKey = "$ruaExc|$skuExc|$loteExc|${exc.quantidade}"
+            cancelledKeyCounts[fallbackKey] = (cancelledKeyCounts[fallbackKey] ?: 0) + 1
+        }
+    }
+
+    return movimentacoes.filter { mov ->
+        if (mov.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.EXCLUSAO) {
+            return@filter false
+        }
+        if (mov.id.isNotBlank() && mov.id in cancelledIds) {
+            return@filter false
+        }
+        if (cancelledKeyCounts.isNotEmpty() && (
+                mov.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.ENTRADA ||
+                    mov.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.RETORNO ||
+                    mov.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.AJUSTE
+                )
+        ) {
+            val key = "${mov.ruaDestinoId.trim()}|${mov.sku.trim().uppercase()}|${mov.lote.trim().uppercase()}|${mov.quantidade}"
+            val remaining = cancelledKeyCounts[key] ?: 0
+            if (remaining > 0) {
+                cancelledKeyCounts[key] = remaining - 1
+                return@filter false
+            }
+        }
+
+        if (mov.registroDiarioId.isNotBlank()) {
+            val canCheckRegistro = registrosIncluemTodasContas ||
+                (currentUserId.isNotBlank() && mov.userId == currentUserId)
+            if (canCheckRegistro && activeRegistroIds != null) {
+                if (mov.registroDiarioId !in activeRegistroIds) {
+                    return@filter false
+                }
+                if (mov.movimentacaoRegistroId.isNotBlank() && activeMovimentacaoKeys != null) {
+                    val movKey = "${mov.registroDiarioId}|${mov.movimentacaoRegistroId}"
+                    if (movKey !in activeMovimentacaoKeys) {
+                        return@filter false
+                    }
+                }
+            }
+        }
+
+        if (activeRuaIds != null) {
+            val orig = mov.ruaOrigemId.trim()
+            val dest = mov.ruaDestinoId.trim()
+            when (mov.tipoEnum) {
+                com.example.data.model.TipoMovimentacaoCaixa.ENTRADA,
+                com.example.data.model.TipoMovimentacaoCaixa.RETORNO,
+                com.example.data.model.TipoMovimentacaoCaixa.AJUSTE -> {
+                    if (dest.isNotBlank() && dest !in activeRuaIds) return@filter false
+                    if (dest.isBlank() && orig.isNotBlank() && orig !in activeRuaIds) return@filter false
+                }
+                com.example.data.model.TipoMovimentacaoCaixa.SAIDA_PRODUCAO,
+                com.example.data.model.TipoMovimentacaoCaixa.SAIDA_CD -> {
+                    if (mov.registroDiarioId.isBlank() && orig.isNotBlank() && orig !in activeRuaIds) {
+                        return@filter false
+                    }
+                }
+                com.example.data.model.TipoMovimentacaoCaixa.TRANSFERENCIA -> {
+                    if (dest.isNotBlank() && dest !in activeRuaIds) return@filter false
+                    if (dest.isBlank() && orig.isNotBlank() && orig !in activeRuaIds) return@filter false
+                }
+                com.example.data.model.TipoMovimentacaoCaixa.EXCLUSAO -> return@filter false
+            }
+            if (mov.registroDiarioId.isBlank() && orig.isBlank() && dest.isBlank() && activeRuaIds.isEmpty()) {
+                return@filter false
+            }
+        }
+
+        true
+    }
+}
+
 fun filtrarMovimentacoesCaixas(
     movimentacoes: List<com.example.data.model.MovimentacaoCaixa>,
     scope: ConsolidatedExportScope,
@@ -496,6 +617,7 @@ fun filtrarMovimentacoesCaixas(
     val modo = scope.toPeriodoVisualizacao()
     return movimentacoes
         .filter { mov ->
+            if (mov.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.EXCLUSAO) return@filter false
             val matchesConta = contaFilter == null || mov.userId == contaFilter
             val refIso = mov.dataReferencia.trim().takeIf { com.example.data.model.isValidIsoDate(it) }
                 ?: timestampToIsoDate(mov.criadoEm)
@@ -513,16 +635,29 @@ fun buildEstoqueCaixasReportMetrics(
     ruasResumo: List<com.example.data.model.RuaEstoqueResumo>,
     movimentacoesFiltradas: List<com.example.data.model.MovimentacaoCaixa>,
 ): EstoqueCaixasReportMetrics {
-    val totalAtualQtd = ruasResumo.sumOf { it.totalQuantidade }
-    val totalAtualPaletes = ruasResumo.sumOf { it.totalPaletes }
+    val ruasVisiveis = ruasResumo
+        .filter { !it.rua.excluido }
+        .map { resumo ->
+            val caixasAtivas = resumo.caixas.filter { it.estaAtivo() }
+            if (caixasAtivas.size == resumo.caixas.size) {
+                resumo
+            } else {
+                com.example.data.model.construirRuaEstoqueResumo(resumo.rua, caixasAtivas)
+            }
+        }
+    val movsVisiveis = movimentacoesFiltradas.filter {
+        it.tipoEnum != com.example.data.model.TipoMovimentacaoCaixa.EXCLUSAO
+    }
+    val totalAtualQtd = ruasVisiveis.sumOf { it.totalQuantidade }
+    val totalAtualPaletes = ruasVisiveis.sumOf { it.totalPaletes }
 
-    val entradas = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.ENTRADA }
-    val saidasProd = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_PRODUCAO }
-    val saidasCd = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_CD }
-    val retornos = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.RETORNO }
-    val transferencias = movimentacoesFiltradas.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.TRANSFERENCIA }
+    val entradas = movsVisiveis.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.ENTRADA }
+    val saidasProd = movsVisiveis.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_PRODUCAO }
+    val saidasCd = movsVisiveis.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.SAIDA_CD }
+    val retornos = movsVisiveis.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.RETORNO }
+    val transferencias = movsVisiveis.filter { it.tipoEnum == com.example.data.model.TipoMovimentacaoCaixa.TRANSFERENCIA }
 
-    val resumoPorUsuario = movimentacoesFiltradas
+    val resumoPorUsuario = movsVisiveis
         .groupBy { mov ->
             val uid = mov.userId.trim()
             val email = mov.usuarioEmail.trim().lowercase()
@@ -554,17 +689,17 @@ fun buildEstoqueCaixasReportMetrics(
         }
         .sortedBy { it.usuarioDisplay.lowercase() }
 
-    val estoquePorSkuEntries = ruasResumo.flatMap { r ->
+    val estoquePorSkuEntries = ruasVisiveis.flatMap { r ->
         r.caixas.map { c -> r.rua.nome to c }
     }
     val allSkuKeys = (
         estoquePorSkuEntries.map { it.second.sku.trim().uppercase() } +
-            movimentacoesFiltradas.map { it.sku.trim().uppercase() }
+            movsVisiveis.map { it.sku.trim().uppercase() }
         ).filter { it.isNotBlank() }.distinct().sorted()
 
     val resumoPorSku = allSkuKeys.map { skuKey ->
         val caixasSku = estoquePorSkuEntries.filter { it.second.sku.trim().uppercase() == skuKey }
-        val movsSku = movimentacoesFiltradas.filter { it.sku.trim().uppercase() == skuKey }
+        val movsSku = movsVisiveis.filter { it.sku.trim().uppercase() == skuKey }
         val skuDisplay = caixasSku.firstOrNull()?.second?.sku?.trim().orEmpty()
             .ifBlank { movsSku.firstOrNull()?.sku?.trim().orEmpty() }
             .ifBlank { skuKey }
@@ -586,8 +721,8 @@ fun buildEstoqueCaixasReportMetrics(
     }
 
     return EstoqueCaixasReportMetrics(
-        ruasResumo = ruasResumo.sortedBy { it.rua.nome.lowercase() },
-        movimentacoesFiltradas = movimentacoesFiltradas,
+        ruasResumo = ruasVisiveis.sortedBy { it.rua.nome.lowercase() },
+        movimentacoesFiltradas = movsVisiveis,
         resumoPorUsuario = resumoPorUsuario,
         resumoPorSku = resumoPorSku,
         totalEstoqueAtualQtd = totalAtualQtd,
