@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -9,13 +8,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -26,42 +23,27 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.AdminPanelSettings
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.outlined.Warehouse
-import androidx.compose.material.icons.outlined.Workspaces
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -72,30 +54,26 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AcaoAuditoria
-import com.example.data.model.AuditoriaServidor
 import com.example.data.model.ContaConectada
 import com.example.data.model.EntidadeAuditoria
 import com.example.data.model.ItemExcluidoUi
 import com.example.data.model.RegistroAuditoria
 import com.example.data.model.StatusAcessoConta
 import com.example.ui.components.OfflineSyncBanner
-import com.example.ui.components.formatTimestampShort
 import com.example.ui.viewmodel.TurnoLogViewModel
 import kotlinx.coroutines.launch
 
@@ -119,10 +97,11 @@ fun DevRecoveryScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    var selectedMode by remember { mutableIntStateOf(0) } // 0 = Lixeira, 1 = App, 2 = Servidor, 3 = Acessos
-    var searchQuery by remember { mutableStateOf("") }
+    var selectedTab by rememberSaveable { mutableStateOf(DevTab.LIXEIRA) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var filtroEntidade by remember { mutableStateOf<EntidadeAuditoria?>(null) }
     var filtroAcao by remember { mutableStateOf<AcaoAuditoria?>(null) }
+    var filtroAcesso by rememberSaveable { mutableStateOf(DevAccessFilter.TODAS) }
 
     var pendingRestoreItem by remember { mutableStateOf<ItemExcluidoUi?>(null) }
     var pendingRevertAudit by remember { mutableStateOf<RegistroAuditoria?>(null) }
@@ -181,13 +160,21 @@ fun DevRecoveryScreen(
         }
     }
 
-    val contasFiltradas = remember(contasGerenciamento, searchQuery) {
+    val contasFiltradas = remember(contasGerenciamento, filtroAcesso, searchQuery) {
         val q = searchQuery.trim().lowercase()
         contasGerenciamento.filter { conta ->
-            q.isEmpty() ||
+            val status = conta.resolvedStatusAcesso
+            val matchStatus = when (filtroAcesso) {
+                DevAccessFilter.TODAS -> true
+                DevAccessFilter.PENDENTES -> status == StatusAcessoConta.PENDENTE
+                DevAccessFilter.AUTORIZADAS -> status == StatusAcessoConta.AUTORIZADO
+                DevAccessFilter.RESTRITAS -> status == StatusAcessoConta.RECUSADO || status == StatusAcessoConta.REVOGADO
+            }
+            val matchSearch = q.isEmpty() ||
                 conta.nome.lowercase().contains(q) ||
                 conta.email.lowercase().contains(q) ||
-                conta.resolvedStatusAcesso.label.lowercase().contains(q)
+                status.label.lowercase().contains(q)
+            matchStatus && matchSearch
         }
     }
     val contasPendentes = remember(contasFiltradas) {
@@ -204,6 +191,22 @@ fun DevRecoveryScreen(
     }
     val totalPendentesGeral = remember(contasGerenciamento) {
         contasGerenciamento.count { it.resolvedStatusAcesso == StatusAcessoConta.PENDENTE }
+    }
+
+    val hasActiveFilters = when (selectedTab) {
+        DevTab.LIXEIRA -> searchQuery.isNotBlank() || filtroEntidade != null
+        DevTab.APP -> searchQuery.isNotBlank() || filtroAcao != null
+        DevTab.SERVIDOR -> searchQuery.isNotBlank()
+        DevTab.ACESSOS -> searchQuery.isNotBlank() || filtroAcesso != DevAccessFilter.TODAS
+    }
+    val clearCurrentFilters: () -> Unit = {
+        searchQuery = ""
+        when (selectedTab) {
+            DevTab.LIXEIRA -> filtroEntidade = null
+            DevTab.APP -> filtroAcao = null
+            DevTab.ACESSOS -> filtroAcesso = DevAccessFilter.TODAS
+            DevTab.SERVIDOR -> Unit
+        }
     }
 
     Scaffold(
@@ -223,17 +226,17 @@ fun DevRecoveryScreen(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = CircleShape,
-                            modifier = Modifier.size(36.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.size(38.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Outlined.AdminPanelSettings,
-                                    contentDescription = "Painel DEV",
+                                    contentDescription = "Painel Dev",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -241,13 +244,13 @@ fun DevRecoveryScreen(
                         }
                         Column {
                             Text(
-                                text = "PAINEL DEV",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                text = "Painel Dev",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "Lixeira segura e histórico de alterações",
+                                text = "Recuperação, auditoria e acessos",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -273,11 +276,11 @@ fun DevRecoveryScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 720.dp),
+                    .widthIn(max = 760.dp),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 8.dp,
+                    top = 6.dp,
                     bottom = listBottomPadding,
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -291,109 +294,55 @@ fun DevRecoveryScreen(
                     )
                 }
 
-                if (totalPendentesGeral > 0 && selectedMode != 3) {
-                    item {
+                // Compact 4-pillar overview strip
+                item {
+                    DevOverviewStrip(
+                        excluidosCount = itensExcluidos.size,
+                        pendentesCount = totalPendentesGeral,
+                        appLogsCount = historico.size,
+                        serverLogsCount = auditoriaServidor.size,
+                        selectedTab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                    )
+                }
+
+                // Slim pending-requests callout when viewing another section
+                if (totalPendentesGeral > 0 && selectedTab != DevTab.ACESSOS) {
+                    item(key = "dev_pending_banner") {
                         DevPendingRequestsBanner(
                             pendingCount = totalPendentesGeral,
-                            onOpenAcessos = { selectedMode = 3 },
-                        )
-                    }
-                }
-
-                // Summary cards
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        DevSummaryCard(
-                            label = "Ocultos (Lixeira)",
-                            count = itensExcluidos.size,
-                            icon = Icons.Outlined.RestoreFromTrash,
-                            isHighlighted = selectedMode == 0,
-                            onClick = { selectedMode = 0 },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("dev_summary_excluidos"),
-                        )
-                        DevSummaryCard(
-                            label = "Pendentes",
-                            count = totalPendentesGeral,
-                            icon = DevManageAccountsIcon,
-                            isHighlighted = selectedMode == 3,
-                            onClick = { selectedMode = 3 },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("dev_summary_acessos"),
-                        )
-                    }
-                }
-
-                // Scrollable mode tabs
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilterChip(
-                            selected = selectedMode == 0,
-                            onClick = { selectedMode = 0 },
-                            label = { Text("Lixeira (${itensExcluidos.size})", maxLines = 1) },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("dev_tab_excluidos"),
-                        )
-                        FilterChip(
-                            selected = selectedMode == 3,
-                            onClick = { selectedMode = 3 },
-                            label = {
-                                Text(
-                                    if (totalPendentesGeral > 0) {
-                                        "Acessos ($totalPendentesGeral!)"
-                                    } else {
-                                        "Acessos (${contasGerenciamento.size})"
-                                    },
-                                    maxLines = 1,
-                                )
+                            onOpenAcessos = {
+                                selectedTab = DevTab.ACESSOS
+                                filtroAcesso = DevAccessFilter.PENDENTES
                             },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("dev_tab_acessos"),
-                        )
-                        FilterChip(
-                            selected = selectedMode == 1,
-                            onClick = { selectedMode = 1 },
-                            label = { Text("App (${historico.size})", maxLines = 1) },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("dev_tab_alteracoes"),
-                        )
-                        FilterChip(
-                            selected = selectedMode == 2,
-                            onClick = { selectedMode = 2 },
-                            label = { Text("Servidor (${auditoriaServidor.size})", maxLines = 1) },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("dev_tab_servidor"),
                         )
                     }
                 }
 
-                // Search bar
+                // Unified 4-tab segmented switcher (all visible at once)
+                item {
+                    DevSegmentedTabs(
+                        selectedTab = selectedTab,
+                        pendentesCount = totalPendentesGeral,
+                        onSelectTab = { selectedTab = it },
+                    )
+                }
+
+                // Contextual search bar
                 item {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         placeholder = {
                             Text(
-                                when (selectedMode) {
-                                    0 -> "Buscar item, rua, SKU ou responsável..."
-                                    1 -> "Buscar alteração, autor ou resumo..."
-                                    2 -> "Buscar evento do servidor, SKU ou autor..."
-                                    else -> "Buscar conta por nome, e-mail ou status..."
-                                }
+                                when (selectedTab) {
+                                    DevTab.LIXEIRA -> "Buscar item, rua, SKU ou responsável..."
+                                    DevTab.APP -> "Buscar alteração, autor ou resumo..."
+                                    DevTab.SERVIDOR -> "Buscar evento do servidor, SKU ou autor..."
+                                    DevTab.ACESSOS -> "Buscar conta por nome, e-mail ou status..."
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         },
                         leadingIcon = {
@@ -413,23 +362,23 @@ fun DevRecoveryScreen(
                             }
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("dev_search_input"),
                     )
                 }
 
-                // Filter chips row
-                if (selectedMode == 0 || selectedMode == 1) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (selectedMode == 0) {
+                // Contextual filter chips per section
+                when (selectedTab) {
+                    DevTab.LIXEIRA -> {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 FilterChip(
                                     selected = filtroEntidade == null,
                                     onClick = { filtroEntidade = null },
@@ -448,7 +397,17 @@ fun DevRecoveryScreen(
                                             modifier = Modifier.heightIn(min = 48.dp),
                                         )
                                     }
-                            } else {
+                            }
+                        }
+                    }
+                    DevTab.APP -> {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 FilterChip(
                                     selected = filtroAcao == null,
                                     onClick = { filtroAcao = null },
@@ -468,10 +427,46 @@ fun DevRecoveryScreen(
                             }
                         }
                     }
+                    DevTab.ACESSOS -> {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                DevAccessFilter.entries.forEach { filter ->
+                                    FilterChip(
+                                        selected = filtroAcesso == filter,
+                                        onClick = { filtroAcesso = filter },
+                                        label = { Text(filter.label) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    DevTab.SERVIDOR -> {
+                        if (auditoriaServidor.isNotEmpty()) {
+                            item {
+                                DevServerInfoNote()
+                            }
+                        }
+                    }
                 }
 
-                when (selectedMode) {
-                    0 -> {
+                // Active section content
+                when (selectedTab) {
+                    DevTab.LIXEIRA -> {
+                        item {
+                            DevSectionHeader(
+                                title = "Itens na lixeira",
+                                count = excluidosFiltrados.size,
+                                subtitle = "Ocultados de forma segura e prontos para restauração",
+                                hasActiveFilters = hasActiveFilters,
+                                onClearFilters = clearCurrentFilters,
+                            )
+                        }
                         if (excluidosFiltrados.isEmpty()) {
                             item {
                                 DevEmptyState(
@@ -480,8 +475,10 @@ fun DevRecoveryScreen(
                                     subtitle = if (itensExcluidos.isEmpty()) {
                                         "Quando alguém apagar um registro, rua, palete, produto, categoria ou setor, ele ficará guardado aqui com segurança."
                                     } else {
-                                        "Tente limpar a busca ou escolher outro filtro."
+                                        "Nenhum item corresponde à busca ou ao filtro selecionado."
                                     },
+                                    actionLabel = if (hasActiveFilters) "Limpar filtros" else null,
+                                    onActionClick = if (hasActiveFilters) clearCurrentFilters else null,
                                 )
                             }
                         } else {
@@ -496,7 +493,17 @@ fun DevRecoveryScreen(
                             }
                         }
                     }
-                    1 -> {
+
+                    DevTab.APP -> {
+                        item {
+                            DevSectionHeader(
+                                title = "Histórico do aplicativo",
+                                count = historicoFiltrado.size,
+                                subtitle = "Edições, exclusões seguras e restaurações feitas no app",
+                                hasActiveFilters = hasActiveFilters,
+                                onClearFilters = clearCurrentFilters,
+                            )
+                        }
                         if (historicoFiltrado.isEmpty()) {
                             item {
                                 DevEmptyState(
@@ -505,8 +512,10 @@ fun DevRecoveryScreen(
                                     subtitle = if (historico.isEmpty()) {
                                         "Toda edição, exclusão segura e restauração realizada no aplicativo aparecerá aqui."
                                     } else {
-                                        "Tente limpar a busca ou escolher outro tipo de ação."
+                                        "Nenhuma alteração corresponde à busca ou ao filtro selecionado."
                                     },
+                                    actionLabel = if (hasActiveFilters) "Limpar filtros" else null,
+                                    onActionClick = if (hasActiveFilters) clearCurrentFilters else null,
                                 )
                             }
                         } else {
@@ -521,7 +530,17 @@ fun DevRecoveryScreen(
                             }
                         }
                     }
-                    2 -> {
+
+                    DevTab.SERVIDOR -> {
+                        item {
+                            DevSectionHeader(
+                                title = "Auditoria do servidor",
+                                count = servidorFiltrado.size,
+                                subtitle = "Trilha imutável gravada automaticamente pelo Firebase",
+                                hasActiveFilters = hasActiveFilters,
+                                onClearFilters = clearCurrentFilters,
+                            )
+                        }
                         if (servidorFiltrado.isEmpty()) {
                             item {
                                 DevEmptyState(
@@ -530,8 +549,10 @@ fun DevRecoveryScreen(
                                     subtitle = if (auditoriaServidor.isEmpty()) {
                                         "Esta trilha é gravada exclusivamente pelo servidor (Cloud Functions) e bloqueada contra alteração pelo app. Publique a pasta functions/ no Firebase para ativá-la."
                                     } else {
-                                        "Tente limpar o campo de busca."
+                                        "Nenhum evento corresponde ao termo buscado."
                                     },
+                                    actionLabel = if (hasActiveFilters) "Limpar busca" else null,
+                                    onActionClick = if (hasActiveFilters) clearCurrentFilters else null,
                                 )
                             }
                         } else {
@@ -543,13 +564,25 @@ fun DevRecoveryScreen(
                             }
                         }
                     }
-                    else -> {
+
+                    DevTab.ACESSOS -> {
+                        item {
+                            DevSectionHeader(
+                                title = "Contas e permissões",
+                                count = contasFiltradas.size,
+                                subtitle = "Aprove solicitações e gerencie quem pode acessar o app",
+                                hasActiveFilters = hasActiveFilters,
+                                onClearFilters = clearCurrentFilters,
+                            )
+                        }
                         if (contasFiltradas.isEmpty()) {
                             item {
                                 DevEmptyState(
                                     icon = DevManageAccountsIcon,
                                     title = if (contasGerenciamento.isEmpty()) "Nenhuma conta registrada" else "Nenhuma conta encontrada",
                                     subtitle = "Solicitações de novas contas Google e permissões das contas conectadas aparecem aqui.",
+                                    actionLabel = if (hasActiveFilters) "Limpar filtros" else null,
+                                    onActionClick = if (hasActiveFilters) clearCurrentFilters else null,
                                 )
                             }
                         } else {
@@ -558,6 +591,7 @@ fun DevRecoveryScreen(
                                     DevAccessSectionHeader(
                                         title = "Solicitações pendentes",
                                         count = contasPendentes.size,
+                                        accentColor = MaterialTheme.colorScheme.primary,
                                     )
                                 }
                                 items(
@@ -593,6 +627,7 @@ fun DevRecoveryScreen(
                                     DevAccessSectionHeader(
                                         title = "Contas autorizadas",
                                         count = contasAutorizadas.size,
+                                        accentColor = MaterialTheme.colorScheme.tertiary,
                                     )
                                 }
                                 items(
@@ -614,6 +649,7 @@ fun DevRecoveryScreen(
                                     DevAccessSectionHeader(
                                         title = "Recusadas e restringidas",
                                         count = contasRestritas.size,
+                                        accentColor = MaterialTheme.colorScheme.error,
                                     )
                                 }
                                 items(
@@ -779,6 +815,7 @@ fun DevRecoveryScreen(
             },
         )
     }
+
     pendingRevokeConta?.let { conta ->
         val nomeConta = conta.nome.trim().ifBlank { conta.email.trim() }.ifBlank { "esta conta" }
         AlertDialog(
@@ -818,6 +855,10 @@ fun DevRecoveryScreen(
                             scope.launch { snackbarHostState.showSnackbar(msg) }
                         }
                     },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
                     modifier = Modifier.testTag("confirm_revoke_account_button"),
                 ) {
                     Text("Revogar acesso")
@@ -830,479 +871,4 @@ fun DevRecoveryScreen(
             },
         )
     }
-}
-
-@Composable
-private fun DevSummaryCard(
-    label: String,
-    count: Int,
-    icon: ImageVector,
-    isHighlighted: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = if (isHighlighted) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-        border = BorderStroke(
-            width = if (isHighlighted) 1.5.dp else 1.dp,
-            color = if (isHighlighted) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
-        modifier = modifier.heightIn(min = 84.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isHighlighted) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isHighlighted) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                color = if (isHighlighted) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun ItemExcluidoCard(
-    item: ItemExcluidoUi,
-    onRestaurarClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("dev_deleted_card_${item.docId}"),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                    shape = CircleShape,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = entidadeIcon(item.entidade),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = item.entidade.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                    }
-                }
-                Text(
-                    text = item.excluidoEm?.let(::formatTimestampShort).orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Text(
-                text = item.titulo,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            if (item.subtitulo.isNotBlank()) {
-                Text(
-                    text = item.subtitulo,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Ocultado por: ${item.autorExclusaoDisplay}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp),
-                )
-                FilledTonalButton(
-                    onClick = onRestaurarClick,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("dev_restore_btn_${item.docId}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Restore,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Restaurar")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AuditoriaCard(
-    entry: RegistroAuditoria,
-    onReverterClick: () -> Unit,
-) {
-    val badgeBg = when (entry.acaoEnum) {
-        AcaoAuditoria.EXCLUSAO, AcaoAuditoria.BLOQUEIO -> MaterialTheme.colorScheme.errorContainer
-        AcaoAuditoria.EDICAO -> MaterialTheme.colorScheme.tertiaryContainer
-        AcaoAuditoria.RESTAURACAO, AcaoAuditoria.CRIACAO -> MaterialTheme.colorScheme.primaryContainer
-        AcaoAuditoria.DUPLICACAO, AcaoAuditoria.TRANSFERENCIA, AcaoAuditoria.MOVIMENTACAO ->
-            MaterialTheme.colorScheme.secondaryContainer
-    }
-    val badgeFg = when (entry.acaoEnum) {
-        AcaoAuditoria.EXCLUSAO, AcaoAuditoria.BLOQUEIO -> MaterialTheme.colorScheme.onErrorContainer
-        AcaoAuditoria.EDICAO -> MaterialTheme.colorScheme.onTertiaryContainer
-        AcaoAuditoria.RESTAURACAO, AcaoAuditoria.CRIACAO -> MaterialTheme.colorScheme.onPrimaryContainer
-        AcaoAuditoria.DUPLICACAO, AcaoAuditoria.TRANSFERENCIA, AcaoAuditoria.MOVIMENTACAO ->
-            MaterialTheme.colorScheme.onSecondaryContainer
-    }
-    val actionIcon = when (entry.acaoEnum) {
-        AcaoAuditoria.CRIACAO -> Icons.Outlined.AddCircleOutline
-        AcaoAuditoria.EXCLUSAO -> Icons.Outlined.DeleteOutline
-        AcaoAuditoria.EDICAO -> Icons.Outlined.Edit
-        AcaoAuditoria.RESTAURACAO -> Icons.Outlined.Restore
-        AcaoAuditoria.DUPLICACAO -> Icons.Outlined.ContentCopy
-        AcaoAuditoria.TRANSFERENCIA, AcaoAuditoria.MOVIMENTACAO -> Icons.Outlined.SwapHoriz
-        AcaoAuditoria.BLOQUEIO -> Icons.Outlined.Block
-    }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("dev_audit_card_${entry.id}"),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(color = badgeBg, shape = CircleShape) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = actionIcon,
-                                contentDescription = null,
-                                tint = badgeFg,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = entry.acaoEnum.label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = badgeFg,
-                            )
-                        }
-                    }
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = CircleShape,
-                    ) {
-                        Text(
-                            text = entry.entidadeEnum.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = entry.criadoEm?.let(::formatTimestampShort).orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Text(
-                text = entry.titulo,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            if (entry.resumo.isNotBlank()) {
-                Text(
-                    text = entry.resumo,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Por: ${entry.autorDisplay}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp),
-                )
-                if (entry.podeReverterEdicao) {
-                    FilledTonalButton(
-                        onClick = onReverterClick,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("dev_revert_btn_${entry.id}"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Restore,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("Reverter")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DevEmptyState(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 12.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ServerAuditCard(entry: AuditoriaServidor) {
-    val isWarningEvent = entry.evento == "EXCLUSAO_FISICA" || entry.evento == "EXCLUSAO_LOGICA"
-    val badgeBg = if (isWarningEvent) {
-        MaterialTheme.colorScheme.errorContainer
-    } else {
-        MaterialTheme.colorScheme.secondaryContainer
-    }
-    val badgeFg = if (isWarningEvent) {
-        MaterialTheme.colorScheme.onErrorContainer
-    } else {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(color = badgeBg, shape = CircleShape) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.VerifiedUser,
-                                contentDescription = "Log imutável do servidor",
-                                tint = badgeFg,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = entry.evento.replace('_', ' '),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = badgeFg,
-                            )
-                        }
-                    }
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = CircleShape,
-                    ) {
-                        Text(
-                            text = entry.entidade,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = entry.criadoEm?.let(::formatTimestampShort).orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Text(
-                text = entry.titulo,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            if (entry.resumo.isNotBlank()) {
-                Text(
-                    text = entry.resumo,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Text(
-                text = "Origem: ${entry.autorDisplay}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-private fun entidadeIcon(entidade: EntidadeAuditoria): ImageVector = when (entidade) {
-    EntidadeAuditoria.REGISTRO -> Icons.Outlined.Description
-    EntidadeAuditoria.MOVIMENTACAO -> Icons.Outlined.SwapHoriz
-    EntidadeAuditoria.RUA -> Icons.Outlined.Workspaces
-    EntidadeAuditoria.CAIXA -> Icons.Outlined.Inventory2
-    EntidadeAuditoria.PORTA_PALETE -> Icons.Outlined.Warehouse
-    EntidadeAuditoria.VAGA_WMS -> Icons.Outlined.Warehouse
-    EntidadeAuditoria.PRODUTO -> Icons.Outlined.Inventory2
-    EntidadeAuditoria.CATEGORIA -> Icons.Outlined.Category
-    EntidadeAuditoria.SETOR -> Icons.Outlined.Workspaces
-    EntidadeAuditoria.CONTA -> Icons.Outlined.ManageAccounts
 }

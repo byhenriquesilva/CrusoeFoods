@@ -30,10 +30,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Output
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -124,6 +126,7 @@ fun VagaDetailBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var mode by remember(vaga.id, vaga.status) { mutableStateOf(VagaSheetMode.DETALHE) }
+    var showConfirmApagar by remember(vaga.id, vaga.status) { mutableStateOf(false) }
 
     val statusColor = WmsPalette.forStatus(vaga.statusEnum)
     val statusIcon = when (vaga.statusEnum) {
@@ -289,19 +292,43 @@ fun VagaDetailBottomSheet(
                                             Text("Saída")
                                         }
                                     }
-                                    OutlinedButton(
-                                        onClick = {
-                                            onClearError()
-                                            mode = VagaSheetMode.AJUSTAR
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("wms_action_ajustar"),
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Ajustar saldo")
+                                        OutlinedButton(
+                                            onClick = {
+                                                onClearError()
+                                                mode = VagaSheetMode.AJUSTAR
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("wms_action_ajustar"),
+                                        ) {
+                                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Ajustar saldo")
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                onClearError()
+                                                showConfirmApagar = true
+                                            },
+                                            enabled = !isSubmitting,
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = MaterialTheme.colorScheme.error,
+                                            ),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("wms_action_apagar"),
+                                        ) {
+                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Apagar")
+                                        }
                                     }
                                 }
                             }
@@ -471,6 +498,45 @@ fun VagaDetailBottomSheet(
                 }
             }
         }
+    }
+
+    if (showConfirmApagar) {
+        AlertDialog(
+            onDismissRequest = { if (!isSubmitting) showConfirmApagar = false },
+            title = { Text("Apagar conteúdo de ${vaga.resolvedEnderecoCompleto}?") },
+            text = {
+                Text(
+                    "O item \"${vaga.produtoNome.ifBlank { vaga.sku }}\" (${formatQuantidadeWms(vaga.quantidade)} ${vaga.unidade}) será removido e o endereço ficará livre. A movimentação ficará registrada no histórico."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmApagar = false
+                        if (vaga.quantidade > 0.0) {
+                            onRegistrarSaida(vaga.quantidade, "Apagado manualmente")
+                        } else {
+                            onAjustarSaldo(0.0, vaga.unidade, "", "", "")
+                        }
+                    },
+                    enabled = !isSubmitting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag("wms_confirm_apagar_button"),
+                ) {
+                    Text("Apagar")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showConfirmApagar = false },
+                    enabled = !isSubmitting,
+                ) {
+                    Text("Cancelar")
+                }
+            },
+        )
     }
 }
 

@@ -134,6 +134,7 @@ fun AdaptiveMainNavigationShell(
     selectedTab: AppNavTab,
     onSelectTab: (AppNavTab) -> Unit,
     showDevTab: Boolean = false,
+    hideNavigationChrome: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable (useNavigationRail: Boolean, bottomOverlayPadding: Dp) -> Unit,
 ) {
@@ -142,31 +143,32 @@ fun AdaptiveMainNavigationShell(
     }
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
+        val showRail = useNavigationRail && !hideNavigationChrome
+        val showBottomPill = !useNavigationRail && !hideNavigationChrome
+        val bottomPadding = if (showBottomPill) FLOATING_PILL_LIST_BOTTOM_PADDING else 0.dp
 
-        if (useNavigationRail) {
-            Row(modifier = Modifier.fillMaxSize()) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (showRail) {
                 AppNavigationRail(
                     selectedTab = selectedTab,
                     onSelectTab = onSelectTab,
                     visibleTabs = visibleTabs,
                 )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                ) {
-                    content(true, 0.dp)
-                }
             }
-        } else {
-            Box(modifier = Modifier.fillMaxSize()) {
-                content(false, FLOATING_PILL_LIST_BOTTOM_PADDING)
-                FloatingPillNavigationBar(
-                    selectedTab = selectedTab,
-                    onSelectTab = onSelectTab,
-                    visibleTabs = visibleTabs,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                content(useNavigationRail, bottomPadding)
+                if (showBottomPill) {
+                    FloatingPillNavigationBar(
+                        selectedTab = selectedTab,
+                        onSelectTab = onSelectTab,
+                        visibleTabs = visibleTabs,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
             }
         }
     }

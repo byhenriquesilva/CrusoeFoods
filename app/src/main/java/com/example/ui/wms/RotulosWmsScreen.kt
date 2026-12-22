@@ -39,7 +39,12 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.ViewAgenda
@@ -81,8 +86,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -122,6 +129,7 @@ fun RotulosWmsScreen(
     isSyncing: Boolean,
     bottomOverlayPadding: Dp = 0.dp,
     excludeBottomWindowInsetsForFloatingBar: Boolean = false,
+    onFullscreenMapChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -154,7 +162,34 @@ fun RotulosWmsScreen(
     var rackParaEditar by remember { mutableStateOf<PortaPaleteEstrutura?>(null) }
     var rackParaExcluir by remember { mutableStateOf<PortaPaleteEstrutura?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
-    var activeVagaEnderecoForSheet by remember { mutableStateOf<String?>(null) }
+    var activeVagaEnderecoForSheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var showFullscreenMap by rememberSaveable { mutableStateOf(false) }
+    var previousOrientation by rememberSaveable { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+    val hostActivity = remember(context) {
+        var ctx: Context? = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return@remember ctx
+            ctx = ctx.baseContext
+        }
+        null
+    }
+
+    LaunchedEffect(showFullscreenMap) {
+        onFullscreenMapChanged(showFullscreenMap)
+    }
+    androidx.compose.runtime.DisposableEffect(hostActivity) {
+        onDispose {
+            if (hostActivity?.isChangingConfigurations != true) {
+                onFullscreenMapChanged(false)
+            }
+        }
+    }
+
+    fun openFullscreenMap() {
+        hostActivity?.let { previousOrientation = it.requestedOrientation }
+        onFullscreenMapChanged(true)
+        showFullscreenMap = true
+    }
 
     val todasEstruturas = (portaPaletesState as? UiState.Success)?.data.orEmpty()
     val vagasAtuais = (vagasState as? UiState.Success)?.data.orEmpty()
@@ -435,6 +470,15 @@ fun RotulosWmsScreen(
                                         onDismissRequest = { showOverflowMenu = false },
                                     ) {
                                         DropdownMenuItem(
+                                            text = { Text("Ver em tela cheia (paisagem)") },
+                                            leadingIcon = { Icon(Icons.Outlined.Fullscreen, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                openFullscreenMap()
+                                            },
+                                            modifier = Modifier.testTag("wms_menu_fullscreen_item"),
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Novo porta-palete") },
                                             leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
                                             onClick = {
@@ -657,6 +701,7 @@ fun RotulosWmsScreen(
                                     onFocusColumnInDetailed = { colY ->
                                         wmsViewModel.focarColunaNoModo(colY, ModoDensidadeWms.DETALHADO)
                                     },
+                                    onOpenFullscreen = { openFullscreenMap() },
                                 )
                             }
                         }
@@ -838,93 +883,123 @@ fun RotulosWmsScreen(
         )
     }
 
-    // Slot Detail Bottom Sheet
+    // Slot Detail Bottom Sheet (shared composable so it renders above the fullscreen Dialog when active)
     val activeVaga = remember(activeVagaEnderecoForSheet, vagasAtuais) {
         activeVagaEnderecoForSheet?.let { addr ->
             vagasAtuais.firstOrNull { it.resolvedEnderecoCompleto == addr }
         }
     }
     val currentRack = selectedRack
-    if (activeVaga != null && currentRack != null) {
-        VagaDetailBottomSheet(
+    val renderSlotDetailSheet: @Composable () -> Unit = {
+        if (activeVaga != null && currentRack != null) {
+            VagaDetailBottomSheet(
+                estrutura = currentRack,
+                vaga = activeVaga,
+                todasEstruturas = todasEstruturas,
+                catalogoProdutos = produtosPermitidos,
+                transferDestinoVagas = transferDestinoVagas,
+                isLoadingTransferVagas = isLoadingTransferVagas,
+                isSubmitting = isSubmitting,
+                errorMessage = actionError,
+                canOperate = true,
+                restringirACatalogo = modulo == ModuloWms.INSUMOS,
+                mensagemRestricaoCatalogo = "Aba Insumos: aceita somente produtos das categorias Insumos ou Outros.",
+                onLoadTransferVagas = { ppId -> wmsViewModel.carregarVagasLivresDestino(ppId) },
+                onClearError = { wmsViewModel.clearError() },
+                onDismiss = {
+                    wmsViewModel.clearError()
+                    activeVagaEnderecoForSheet = null
+                },
+                onAdicionarProduto = { prodNome, sku, qtd, uni, lote, validade, dataEnt, obs ->
+                    wmsViewModel.adicionarProdutoNaVaga(
+                        portaPaleteId = currentRack.id,
+                        vaga = activeVaga,
+                        produtoNome = prodNome,
+                        sku = sku,
+                        quantidade = qtd,
+                        unidade = uni,
+                        lote = lote,
+                        validade = validade,
+                        dataEntrada = dataEnt,
+                        observacao = obs,
+                    ) {
+                        activeVagaEnderecoForSheet = null
+                    }
+                },
+                onRegistrarSaida = { qtdSaida, obs ->
+                    wmsViewModel.registrarSaidaDaVaga(
+                        portaPaleteId = currentRack.id,
+                        vaga = activeVaga,
+                        quantidadeSaida = qtdSaida,
+                        observacao = obs,
+                    ) {
+                        activeVagaEnderecoForSheet = null
+                    }
+                },
+                onAjustarSaldo = { novaQtd, novaUni, novoLote, novaVal, novaObs ->
+                    wmsViewModel.ajustarSaldoVaga(
+                        portaPaleteId = currentRack.id,
+                        vaga = activeVaga,
+                        novaQuantidade = novaQtd,
+                        novaUnidade = novaUni,
+                        novoLote = novoLote,
+                        novaValidade = novaVal,
+                        novaObservacao = novaObs,
+                    ) {
+                        activeVagaEnderecoForSheet = null
+                    }
+                },
+                onTransferir = { ppDestId, vagaDest, obs ->
+                    wmsViewModel.transferirEntreVagas(
+                        ppOrigemId = currentRack.id,
+                        vagaOrigem = activeVaga,
+                        ppDestinoId = ppDestId,
+                        vagaDestino = vagaDest,
+                        observacao = obs,
+                    ) {
+                        activeVagaEnderecoForSheet = null
+                    }
+                },
+                onAlterarBloqueio = { bloquear, motivo ->
+                    wmsViewModel.alterarBloqueioVaga(
+                        portaPaleteId = currentRack.id,
+                        vaga = activeVaga,
+                        bloquear = bloquear,
+                        motivo = motivo,
+                    ) {
+                        activeVagaEnderecoForSheet = null
+                    }
+                },
+            )
+        }
+    }
+
+    if (showFullscreenMap && currentRack != null) {
+        PortaPaleteFullscreenMapDialog(
             estrutura = currentRack,
-            vaga = activeVaga,
-            todasEstruturas = todasEstruturas,
-            catalogoProdutos = produtosPermitidos,
-            transferDestinoVagas = transferDestinoVagas,
-            isLoadingTransferVagas = isLoadingTransferVagas,
-            isSubmitting = isSubmitting,
-            errorMessage = actionError,
-            canOperate = true,
-            restringirACatalogo = modulo == ModuloWms.INSUMOS,
-            mensagemRestricaoCatalogo = "Aba Insumos: aceita somente produtos das categorias Insumos ou Outros.",
-            onLoadTransferVagas = { ppId -> wmsViewModel.carregarVagasLivresDestino(ppId) },
-            onClearError = { wmsViewModel.clearError() },
-            onDismiss = {
+            vagas = vagasAtuais,
+            resumo = resumo,
+            filtroStatus = filtroStatus,
+            modoDensidade = modoDensidade,
+            selectedVagaEndereco = selectedVagaEndereco,
+            pendingScrollColumnY = pendingScrollColumnY,
+            previousOrientation = previousOrientation,
+            onFiltroStatusChange = { wmsViewModel.setFiltroStatus(it) },
+            onModoDensidadeChange = { wmsViewModel.setModoDensidade(it) },
+            onScrollColumnConsumed = { wmsViewModel.consumePendingScrollColumnY() },
+            onVagaClick = { vaga ->
+                wmsViewModel.setSelectedVagaEndereco(vaga.resolvedEnderecoCompleto)
                 wmsViewModel.clearError()
-                activeVagaEnderecoForSheet = null
+                activeVagaEnderecoForSheet = vaga.resolvedEnderecoCompleto
             },
-            onAdicionarProduto = { prodNome, sku, qtd, uni, lote, validade, dataEnt, obs ->
-                wmsViewModel.adicionarProdutoNaVaga(
-                    portaPaleteId = currentRack.id,
-                    vaga = activeVaga,
-                    produtoNome = prodNome,
-                    sku = sku,
-                    quantidade = qtd,
-                    unidade = uni,
-                    lote = lote,
-                    validade = validade,
-                    dataEntrada = dataEnt,
-                    observacao = obs,
-                ) {
-                    activeVagaEnderecoForSheet = null
-                }
+            onFocusColumnInDetailed = { colY ->
+                wmsViewModel.focarColunaNoModo(colY, ModoDensidadeWms.DETALHADO)
             },
-            onRegistrarSaida = { qtdSaida, obs ->
-                wmsViewModel.registrarSaidaDaVaga(
-                    portaPaleteId = currentRack.id,
-                    vaga = activeVaga,
-                    quantidadeSaida = qtdSaida,
-                    observacao = obs,
-                ) {
-                    activeVagaEnderecoForSheet = null
-                }
-            },
-            onAjustarSaldo = { novaQtd, novaUni, novoLote, novaVal, novaObs ->
-                wmsViewModel.ajustarSaldoVaga(
-                    portaPaleteId = currentRack.id,
-                    vaga = activeVaga,
-                    novaQuantidade = novaQtd,
-                    novaUnidade = novaUni,
-                    novoLote = novoLote,
-                    novaValidade = novaVal,
-                    novaObservacao = novaObs,
-                ) {
-                    activeVagaEnderecoForSheet = null
-                }
-            },
-            onTransferir = { ppDestId, vagaDest, obs ->
-                wmsViewModel.transferirEntreVagas(
-                    ppOrigemId = currentRack.id,
-                    vagaOrigem = activeVaga,
-                    ppDestinoId = ppDestId,
-                    vagaDestino = vagaDest,
-                    observacao = obs,
-                ) {
-                    activeVagaEnderecoForSheet = null
-                }
-            },
-            onAlterarBloqueio = { bloquear, motivo ->
-                wmsViewModel.alterarBloqueioVaga(
-                    portaPaleteId = currentRack.id,
-                    vaga = activeVaga,
-                    bloquear = bloquear,
-                    motivo = motivo,
-                ) {
-                    activeVagaEnderecoForSheet = null
-                }
-            },
+            onDismiss = { showFullscreenMap = false },
+            overlayContent = renderSlotDetailSheet,
         )
+    } else {
+        renderSlotDetailSheet()
     }
 
     if (showHistoricoSheet) {

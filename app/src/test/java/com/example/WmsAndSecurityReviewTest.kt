@@ -1,8 +1,13 @@
 package com.example
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -39,6 +44,7 @@ import com.example.data.model.PortaPaleteEstrutura
 import com.example.data.model.ProdutoCatalogo
 import com.example.data.model.RegistroDiario
 import com.example.data.model.RegistroDiarioResumo
+import com.example.data.model.ResumoOcupacaoWms
 import com.example.data.model.RuaEstoque
 import com.example.data.model.RuaEstoqueResumo
 import com.example.data.model.StatusVagaWms
@@ -58,12 +64,15 @@ import com.example.data.model.formatVagaLabel
 import com.example.data.model.isProdutoPermitidoNoModuloWms
 import com.example.data.model.normalizeHexColor
 import com.example.data.scanner.ContinuousScanItem
+import com.example.ui.components.AdaptiveMainNavigationShell
+import com.example.ui.components.AppNavTab
 import com.example.ui.components.ContinuousScanReviewDialog
 import com.example.ui.components.EditarRegistroBottomSheet
 import com.example.ui.components.RegistroResumoCard
 import com.example.ui.screens.AccessGateScreen
 import com.example.ui.theme.TurnoLogTheme
 import com.example.ui.wms.PortaPaleteElevationGrid
+import com.example.ui.wms.PortaPaleteFullscreenMapDialog
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -211,12 +220,15 @@ class WmsAndSecurityReviewTest {
         assertTrue(bounds.height >= 48f)
         node.performClick()
         assertEquals("2-01-1-A", clicada)
+        // Lista numérica deve aparecer também no modo Compacto
+        composeTestRule.onNodeWithTag("wms_minimap_numeric_list").assertExists()
 
-        // Detalhado mostra SKU e quantidade diretamente na vaga ocupada
+        // Detalhado mostra SKU e quantidade diretamente na vaga ocupada + lista numérica
         modo = ModoDensidadeWms.DETALHADO
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("2101478").assertIsDisplayed()
         composeTestRule.onNodeWithText("1.200 UN").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wms_minimap_numeric_list").assertExists()
 
         // Minimapa permite inspecionar baia e abrir vaga / ampliar coluna confortavelmente
         modo = ModoDensidadeWms.MINIMAPA
@@ -759,5 +771,117 @@ class WmsAndSecurityReviewTest {
         assertEquals("rua_a", queueFlow.value.single().retornoRuaId)
         composeTestRule.onAllNodesWithText("8.177 un").assertCountEquals(0)
         composeTestRule.onAllNodesWithText("5.000 un").assertCountEquals(2)
+    }
+
+    @Test
+    fun wms_telaCheiaPaisagemAbreEmQualquerModoEAlternaDensidade() {
+        val pp = PortaPaleteEstrutura(
+            id = "pp_3",
+            numero = 3,
+            nome = "Corredor C",
+            quantidadeColunas = 2,
+            quantidadeNiveis = 2,
+            vagasPorPosicao = 2,
+        )
+        val vagas = listOf(
+            VagaPortaPalete(id = "v1", numeroPP = 3, colunaY = 1, nivelZ = 1, vagaCodigo = "A", enderecoCompleto = "3-01-1-A", status = StatusVagaWms.LIVRE.code),
+            VagaPortaPalete(id = "v2", numeroPP = 3, colunaY = 1, nivelZ = 1, vagaCodigo = "B", enderecoCompleto = "3-01-1-B", status = StatusVagaWms.OCUPADA.code, sku = "3001", quantidade = 50.0, unidade = "UN"),
+        )
+        val resumo = ResumoOcupacaoWms(capacidadeTotal = 2, ocupados = 1, disponiveis = 1, bloqueados = 0)
+        var modo by mutableStateOf(ModoDensidadeWms.MINIMAPA)
+        var fullscreenOpen by mutableStateOf(false)
+        var clicada: String? = null
+        var openCalls = 0
+        var closedCalls = 0
+        var hostActivity: Activity? = null
+
+        composeTestRule.setContent {
+            val ctx = LocalContext.current
+            var cur: Context? = ctx
+            while (cur is ContextWrapper) {
+                if (cur is Activity) {
+                    hostActivity = cur
+                    break
+                }
+                cur = cur.baseContext
+            }
+            TurnoLogTheme {
+                AdaptiveMainNavigationShell(
+                    selectedTab = AppNavTab.ROTULOS,
+                    onSelectTab = {},
+                    hideNavigationChrome = fullscreenOpen,
+                ) { _, _ ->
+                    if (!fullscreenOpen) {
+                        PortaPaleteElevationGrid(
+                            estrutura = pp,
+                            vagas = vagas,
+                            filtroStatus = FiltroStatusVaga.TODOS,
+                            modoDensidade = modo,
+                            selectedVagaEndereco = null,
+                            pendingScrollColumnY = null,
+                            onScrollColumnConsumed = {},
+                            onVagaClick = { clicada = it.resolvedEnderecoCompleto },
+                            onOpenFullscreen = {
+                                openCalls++
+                                fullscreenOpen = true
+                            },
+                        )
+                    } else {
+                        PortaPaleteFullscreenMapDialog(
+                            estrutura = pp,
+                            vagas = vagas,
+                            resumo = resumo,
+                            filtroStatus = FiltroStatusVaga.TODOS,
+                            modoDensidade = modo,
+                            selectedVagaEndereco = null,
+                            pendingScrollColumnY = null,
+                            previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                            onFiltroStatusChange = {},
+                            onModoDensidadeChange = { modo = it },
+                            onScrollColumnConsumed = {},
+                            onVagaClick = { clicada = it.resolvedEnderecoCompleto },
+                            onFocusColumnInDetailed = {},
+                            onDismiss = {
+                                closedCalls++
+                                fullscreenOpen = false
+                            },
+                            useWindowDialog = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Botão de tela cheia disponível no mapa
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("wms_fullscreen_map_button").assertIsDisplayed().performClick()
+        assertEquals(1, openCalls)
+        composeTestRule.waitForIdle()
+
+        // Tela cheia exibe apenas o mapa (sem barra superior, filtros, legenda ou lista numérica)
+        composeTestRule.onNodeWithTag("wms_fullscreen_map_root").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wms_visible_range_badge").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("wms_minimap_numeric_list").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("wms_fullscreen_density_compacto").assertDoesNotExist()
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            hostActivity?.requestedOrientation,
+        )
+
+        // Clicar na baia com múltiplas vagas no minimapa abre seletor e aciona onVagaClick
+        composeTestRule.onNodeWithTag("wms_minimap_pos_3-01-1").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("wms_fullscreen_slot_pick_3-01-1-B").assertIsDisplayed().performClick()
+        assertEquals("3-01-1-B", clicada)
+
+        // Botão flutuante fecha a tela cheia e força orientação vertical (portrait)
+        composeTestRule.onNodeWithTag("wms_fullscreen_close_button").assertIsDisplayed().performClick()
+        assertEquals(1, closedCalls)
+        composeTestRule.waitForIdle()
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            hostActivity?.requestedOrientation,
+        )
+        composeTestRule.onNodeWithTag("wms_fullscreen_map_button").assertIsDisplayed()
     }
 }

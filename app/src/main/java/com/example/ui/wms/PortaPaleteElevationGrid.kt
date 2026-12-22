@@ -41,13 +41,16 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -105,6 +108,8 @@ fun PortaPaleteElevationGrid(
     onScrollColumnConsumed: () -> Unit,
     onVagaClick: (VagaPortaPalete) -> Unit,
     onFocusColumnInDetailed: ((Int) -> Unit)? = null,
+    onOpenFullscreen: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val isDark = isSystemInDarkTheme()
@@ -160,21 +165,24 @@ fun PortaPaleteElevationGrid(
             it.colunaY to it.nivelZ
         }
     }
-    // Local inspection state for mobile-friendly Minimapa tapping
+    // Local inspection/highlight state shared across the rack map and the numeric address list (non-fullscreen)
     var minimapInspectedPos by remember(estrutura.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    // Slot chooser dialog for multi-slot Minimapa bays in fullscreen map-only mode
+    var fullscreenPosVagasPicker by remember(estrutura.id) { mutableStateOf<Pair<String, List<VagaPortaPalete>>?>(null) }
     LaunchedEffect(modoDensidade) {
         if (modoDensidade != ModoDensidadeWms.MINIMAPA) {
-            minimapInspectedPos = null
-        } else if (minimapInspectedPos == null && selectedPosicao != null) {
+            fullscreenPosVagasPicker = null
+        } else if (!isFullscreen && minimapInspectedPos == null && selectedPosicao != null) {
+            minimapInspectedPos = selectedPosicao
+        }
+    }
+    LaunchedEffect(selectedPosicao) {
+        if (selectedPosicao != null) {
             minimapInspectedPos = selectedPosicao
         }
     }
 
-    val activeHighlightPos = if (modoDensidade == ModoDensidadeWms.MINIMAPA) {
-        minimapInspectedPos ?: selectedPosicao
-    } else {
-        selectedPosicao
-    }
+    val activeHighlightPos = minimapInspectedPos ?: selectedPosicao
 
     val columnIndices = remember(colunas) { (1..colunas).toList() }
     val levelsDescending = remember(niveis) { (niveis downTo 1).toList() }
@@ -215,13 +223,14 @@ fun PortaPaleteElevationGrid(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
+        shape = if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(16.dp),
+        color = if (isFullscreen) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface,
+        border = if (isFullscreen) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = if (isFullscreen) 0.dp else 1.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            if (!isFullscreen) {
             // Technical rack plaque header
             Row(
                 modifier = Modifier
@@ -268,26 +277,44 @@ fun PortaPaleteElevationGrid(
                         )
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = visibleRangeLabel,
-                        style = wmsMonoStyle(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                        modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                            .testTag("wms_visible_range_badge"),
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(
+                            text = visibleRangeLabel,
+                            style = wmsMonoStyle(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("wms_visible_range_badge"),
+                        )
+                    }
+                    if (onOpenFullscreen != null) {
+                        IconButton(
+                            onClick = onOpenFullscreen,
+                            modifier = Modifier.testTag("wms_fullscreen_map_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Fullscreen,
+                                contentDescription = "Abrir mapa em tela cheia na horizontal",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                 }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+            }
 
             AnimatedContent(
                 targetState = modoDensidade,
@@ -309,8 +336,9 @@ fun PortaPaleteElevationGrid(
                                 vagasPorPos == 3 -> 32.dp
                                 else -> 26.dp
                             }
+                            val maxSlotWidth = if (isFullscreen) 76.dp else 56.dp
                             val idealFit = (availableForGrid / colunas.toFloat()) - 3.dp
-                            idealFit.coerceIn(minSlotWidth, 56.dp)
+                            idealFit.coerceIn(minSlotWidth, maxSlotWidth)
                         }
                         ModoDensidadeWms.COMPACTO -> when {
                             vagasPorPos <= 1 -> 80.dp
@@ -328,9 +356,9 @@ fun PortaPaleteElevationGrid(
 
                     val cellHeight: Dp = when (targetMode) {
                         ModoDensidadeWms.MINIMAPA -> when {
-                            niveis >= 10 -> 26.dp
-                            niveis >= 7 -> 32.dp
-                            else -> 38.dp
+                            niveis >= 10 -> if (isFullscreen) 28.dp else 26.dp
+                            niveis >= 7 -> if (isFullscreen) 36.dp else 32.dp
+                            else -> if (isFullscreen) 44.dp else 38.dp
                         }
                         ModoDensidadeWms.COMPACTO -> {
                             val rowsOfSlots = ((vagasPorPos + 2) / 3).coerceAtLeast(1)
@@ -509,20 +537,29 @@ fun PortaPaleteElevationGrid(
                                             ) {
                                                 when (targetMode) {
                                                     ModoDensidadeWms.MINIMAPA -> {
+                                                        val posEndereco = formatEnderecoPosicao(estrutura.numero, colY, nivelZ)
                                                         MinimapaPositionCell(
-                                                            enderecoPosicao = formatEnderecoPosicao(estrutura.numero, colY, nivelZ),
+                                                            enderecoPosicao = posEndereco,
                                                             estado = estadoPos,
                                                             vagas = posVagas,
                                                             selectedVagaEndereco = selectedVagaEndereco,
                                                             isInspected = isPosSelected,
                                                             onClick = {
-                                                                minimapInspectedPos = colY to nivelZ
-                                                                val preferred = posVagas.firstOrNull {
-                                                                    it.resolvedEnderecoCompleto == selectedVagaEndereco
-                                                                } ?: posVagas.firstOrNull()
-                                                                if (preferred != null && isPosSelected) {
-                                                                    // Second tap on same minimap bay opens slot details immediately
-                                                                    onVagaClick(preferred)
+                                                                if (isFullscreen) {
+                                                                    if (posVagas.size == 1) {
+                                                                        onVagaClick(posVagas.first())
+                                                                    } else if (posVagas.isNotEmpty()) {
+                                                                        fullscreenPosVagasPicker = posEndereco to posVagas
+                                                                    }
+                                                                } else {
+                                                                    minimapInspectedPos = colY to nivelZ
+                                                                    val preferred = posVagas.firstOrNull {
+                                                                        it.resolvedEnderecoCompleto == selectedVagaEndereco
+                                                                    } ?: posVagas.firstOrNull()
+                                                                    if (preferred != null && isPosSelected) {
+                                                                        // Second tap on same minimap bay opens slot details immediately
+                                                                        onVagaClick(preferred)
+                                                                    }
                                                                 }
                                                             },
                                                         )
@@ -646,39 +683,123 @@ fun PortaPaleteElevationGrid(
                 }
             }
 
-            // Mobile-friendly quick-inspection dock + numeric-only address list for Minimapa
+            // Mobile-friendly quick-inspection dock for Minimapa (hidden in map-only fullscreen)
             val coroutineScope = rememberCoroutineScope()
+            val targetPos = minimapInspectedPos ?: selectedPosicao
             AnimatedVisibility(
-                visible = isMinimap,
+                visible = isMinimap && !isFullscreen,
                 enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
-                val targetPos = minimapInspectedPos ?: selectedPosicao
                 val inspectedVagas = targetPos?.let { vagasByPosicao[it].orEmpty() }.orEmpty()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    MinimapaQuickInspector(
-                        estrutura = estrutura,
-                        posicao = targetPos,
-                        vagas = inspectedVagas,
-                        onVagaClick = onVagaClick,
-                        onZoomToColumn = onFocusColumnInDetailed,
-                        onDismiss = { minimapInspectedPos = null },
-                    )
-                    MinimapaNumericAddressList(
-                        estrutura = estrutura,
-                        vagasByPosicao = vagasByPosicao,
-                        filtroStatus = filtroStatus,
-                        highlightedPosicao = targetPos,
-                        onPosicaoClick = { colY, nivelZ ->
-                            minimapInspectedPos = colY to nivelZ
-                            coroutineScope.launch {
-                                listState.animateScrollToItem((colY - 1).coerceAtLeast(0))
-                            }
-                        },
-                    )
-                }
+                MinimapaQuickInspector(
+                    estrutura = estrutura,
+                    posicao = targetPos,
+                    vagas = inspectedVagas,
+                    onVagaClick = onVagaClick,
+                    onZoomToColumn = onFocusColumnInDetailed,
+                    onDismiss = { minimapInspectedPos = null },
+                )
+            }
+
+            // Numeric-only address list displayed in all density modes (hidden in map-only fullscreen)
+            if (!isFullscreen) {
+                MinimapaNumericAddressList(
+                    estrutura = estrutura,
+                    vagasByPosicao = vagasByPosicao,
+                    filtroStatus = filtroStatus,
+                    highlightedPosicao = targetPos,
+                    onPosicaoClick = { colY, nivelZ ->
+                        minimapInspectedPos = colY to nivelZ
+                        coroutineScope.launch {
+                            listState.animateScrollToItem((colY - 1).coerceAtLeast(0))
+                        }
+                    },
+                )
             }
         }
+    }
+
+    // Slot picker dialog when tapping a multi-slot bay directly in fullscreen Minimapa mode
+    fullscreenPosVagasPicker?.let { (posEndereco, posVagas) ->
+        AlertDialog(
+            onDismissRequest = { fullscreenPosVagasPicker = null },
+            title = {
+                Text(
+                    text = "Posição $posEndereco",
+                    style = wmsMonoStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    posVagas.forEach { vaga ->
+                        val color = WmsPalette.forStatus(vaga.statusEnum)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = WmsPalette.softContainer(color),
+                            border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable {
+                                    fullscreenPosVagasPicker = null
+                                    onVagaClick(vaga)
+                                }
+                                .testTag("wms_fullscreen_slot_pick_${vaga.resolvedEnderecoCompleto}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = vaga.vagaCodigo,
+                                    style = wmsMonoStyle(
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = color,
+                                    ),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (vaga.isOcupada) {
+                                            vaga.produtoNome.ifBlank { vaga.sku.ifBlank { "Ocupada" } }
+                                        } else {
+                                            vaga.statusEnum.label
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (vaga.isOcupada) {
+                                        Text(
+                                            text = "${vaga.sku.ifBlank { "—" }} • ${formatQuantidadeWms(vaga.quantidade)} ${vaga.unidade}",
+                                            style = wmsMonoStyle(
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { fullscreenPosVagasPicker = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Fechar")
+                }
+            },
+        )
     }
 }
 

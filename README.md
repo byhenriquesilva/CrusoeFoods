@@ -5,7 +5,7 @@
 **Controle Inteligente de Movimentação Diária de Paletes, Lotes, Estoque de Caixas e Segurança**
 
 <p>
-  <img src="https://img.shields.io/badge/Vers%C3%A3o-1.3.0-006D77?style=for-the-badge&logo=android&logoColor=white" alt="Versão 1.3.0" />
+  <img src="https://img.shields.io/badge/Vers%C3%A3o-1.3.1-006D77?style=for-the-badge&logo=android&logoColor=white" alt="Versão 1.3.1" />
   <img src="https://img.shields.io/badge/Android-7.0%2B_(API_24)-3DDC84?style=for-the-badge&logo=android&logoColor=black" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -13,8 +13,8 @@
 
 <br/>
 
-<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.3.0/CrusoeFoods.apk">
-  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20Baixar%20a%20%C3%BAltima%20vers%C3%A3o-v1.3.0%20(APK)-006D77?style=for-the-badge&logo=android&logoColor=white&labelColor=0F4C5C" alt="📥 Baixar a última versão" height="46" />
+<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.3.1/CrusoeFoods.apk">
+  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20Baixar%20a%20%C3%BAltima%20vers%C3%A3o-v1.3.1%20(APK)-006D77?style=for-the-badge&logo=android&logoColor=white&labelColor=0F4C5C" alt="📥 Baixar a última versão" height="46" />
 </a>
 
 <br/>
@@ -61,20 +61,16 @@ Aplicativo Android desenvolvido para agilizar o registro diário de **Saídas** 
 
 ---
 
-## 📝 Novidades da Versão 1.3.0
+## 📝 Novidades da Versão 1.3.1
 
-- **Nova aba Insumos (WMS):** mesma estrutura visual de porta-paletes da aba Rótulos, aceitando apenas produtos das categorias **Insumos** e **Outros**.
-- **Representação profissional do porta-palete em 3 níveis:** alternância entre **Minimapa**, **Compacto** e **Detalhado** (com SKU e quantidade), estrutura metálica realista, inspetor rápido para celular e **lista numérica de endereços** (`2-23-3`, `2-24-3`, …) logo abaixo do minimapa.
-- **Histórico completo de auditoria:** registra todas as criações, edições, exclusões, restaurações, duplicações, transferências e bloqueios feitos em qualquer área do app.
-- **Exclusão segura universal (Lixeira):** aplicada também aos porta-paletes, com restauração pelo Painel DEV e bloqueio de exclusão definitiva para usuários comuns.
-- **Edição da data do registro diário:** permite alterar a data de criação/referência de registros existentes.
-- **Planilhas Excel limpas:** itens excluídos ou ocultados (registros, lançamentos, ruas, caixas e porta-paletes) não aparecem mais nas exportações.
+- **Mapa do porta-palete em tela cheia (paisagem):** disponível nos 3 modos (**Minimapa**, **Compacto** e **Detalhado**), exibindo apenas o mapa com botão discreto para sair e retorno automático à orientação vertical.
+- **Lista numérica de endereços sempre visível:** exibida abaixo do mapa em todos os modos de densidade (**Minimapa**, **Compacto** e **Detalhado**).
+- **Aba Dev reformulada:** layout mais limpo e profissional com resumo compacto das 4 áreas (Lixeira, Pendentes, App e Servidor), seletor segmentado fixo, filtros rápidos de acessos e cartões padronizados.
 - **Correções:**
-  - Edições feitas na tela de revisão do escaneamento contínuo (como ajustar a quantidade) agora são salvas corretamente na lista.
-  - Mensagem de dados sincronizados posicionada corretamente, sem aparecer sobre o meio da tela.
-  - Teclado não abre mais indevidamente durante o escaneamento.
+  - Removida a faixa/retângulo colorido que aparecia no canto superior esquerdo da tela cheia na horizontal.
+  - Corrigida a transição de orientação ao abrir o mapa em tela cheia para não girar de volta imediatamente para a vertical.
 
-> **Importante:** usuários em versões anteriores podem receber `PERMISSION_DENIED` ao tentar excluir itens devido às novas regras de exclusão segura. Atualize todos os dispositivos para a **v1.3.0**.
+> **Importante:** usuários em versões anteriores à 1.3.x podem receber `PERMISSION_DENIED` ao tentar excluir itens devido às novas regras de exclusão segura. Atualize todos os dispositivos para a **v1.3.1**.
 
 ---
 
@@ -82,8 +78,8 @@ Aplicativo Android desenvolvido para agilizar o registro diário de **Saídas** 
 
 <div align="center">
 
-<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.3.0/CrusoeFoods.apk">
-  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20BAIXAR%20CRUSOEFOODS.APK-v1.3.0-047857?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B" alt="Baixar CrusoeFoods.apk v1.3.0" height="44" />
+<a href="https://github.com/byhenriquesilva/CrusoeFoods/releases/download/1.3.1/CrusoeFoods.apk">
+  <img src="https://img.shields.io/badge/%F0%9F%93%A5%20BAIXAR%20CRUSOEFOODS.APK-v1.3.1-047857?style=for-the-badge&logo=android&logoColor=white&labelColor=1E293B" alt="Baixar CrusoeFoods.apk v1.3.1" height="44" />
 </a>
 
 </div>

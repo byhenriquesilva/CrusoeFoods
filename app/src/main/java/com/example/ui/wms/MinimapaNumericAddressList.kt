@@ -58,7 +58,7 @@ private data class NumericPosicaoRow(
 
 /**
  * Compact numeric-only stacked list of physical rack positions (e.g. `2-23-3`, `2-24-3`...)
- * displayed directly below the Minimapa for rapid scanning and one-tap navigation on mobile.
+ * displayed directly below the rack map across all density modes for rapid scanning and one-tap navigation on mobile.
  */
 @Composable
 fun MinimapaNumericAddressList(

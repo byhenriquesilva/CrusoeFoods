@@ -225,6 +225,7 @@ private fun AuthenticatedApp(
 
     val navController = rememberNavController()
     var selectedTab by rememberSaveable { mutableStateOf(AppNavTab.REGISTROS) }
+    var isWmsFullscreenMapOpen by rememberSaveable { mutableStateOf(false) }
 
     NavHost(
         navController = navController,
@@ -245,10 +246,14 @@ private fun AuthenticatedApp(
                 selectedTab = effectiveSelectedTab,
                 onSelectTab = { tab ->
                     if (tab != AppNavTab.DEV || viewModel.isDev) {
+                        if (tab != selectedTab) {
+                            isWmsFullscreenMapOpen = false
+                        }
                         selectedTab = tab
                     }
                 },
                 showDevTab = viewModel.isDev,
+                hideNavigationChrome = isWmsFullscreenMapOpen,
             ) { useNavigationRail, bottomOverlayPadding ->
                 SmoothTabTransitionHost(
                     selectedTab = effectiveSelectedTab,
@@ -298,6 +303,7 @@ private fun AuthenticatedApp(
                             isSyncing = isSyncing,
                             bottomOverlayPadding = bottomOverlayPadding,
                             excludeBottomWindowInsetsForFloatingBar = !useNavigationRail,
+                            onFullscreenMapChanged = { isWmsFullscreenMapOpen = it },
                         )
                     },
                     insumosContent = {
@@ -312,6 +318,7 @@ private fun AuthenticatedApp(
                             isSyncing = isSyncing,
                             bottomOverlayPadding = bottomOverlayPadding,
                             excludeBottomWindowInsetsForFloatingBar = !useNavigationRail,
+                            onFullscreenMapChanged = { isWmsFullscreenMapOpen = it },
                         )
                     },
                     devContent = if (viewModel.isDev) {
